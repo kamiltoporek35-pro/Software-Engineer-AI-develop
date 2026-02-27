@@ -107,6 +107,9 @@ class ValidJobResponse(BaseModel):
     experience_level: str | None
     industry: str | None
     similarity_hash: str | None
+    scraped_at: datetime | None = None
+    extraction_status: str | None = None
+    extraction_error: str | None = None
     is_active: bool
     created_at: datetime
     updated_at: datetime

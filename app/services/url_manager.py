@@ -2,6 +2,9 @@ from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
 import tldextract
 import hashlib
 import re
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
 
 TRACKING_PARAMS = frozenset({
     "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
@@ -32,11 +35,14 @@ class URLManager:
         try:
             parsed = urlparse(url)
             if parsed.scheme not in ("http", "https"):
+                logger.debug("url_validation_failed", url=url, reason="invalid_scheme")
                 return False, "Invalid URL scheme"
             if not parsed.netloc:
+                logger.debug("url_validation_failed", url=url, reason="missing_domain")
                 return False, "Missing domain"
             return True, None
         except Exception as e:
+            logger.debug("url_validation_error", url=url, error=str(e))
             return False, str(e)
 
     @staticmethod

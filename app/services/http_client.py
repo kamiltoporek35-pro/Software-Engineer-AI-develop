@@ -52,6 +52,7 @@ async def init_http_client() -> None:
             keepalive_expiry=30,
         ),
     )
+    logger.info("http_client_initialized", timeout=settings.http_timeout_seconds, rate_limit_burst=settings.rate_limit_burst)
 
 
 async def close_http_client() -> None:
@@ -59,6 +60,7 @@ async def close_http_client() -> None:
     if _client:
         await _client.aclose()
         _client = None
+        logger.info("http_client_closed")
 
 
 def get_random_headers() -> dict[str, str]:
@@ -97,6 +99,7 @@ class HTTPService:
 
                 if response.status_code == 429:
                     retry_after = int(response.headers.get("Retry-After", 60))
+                    logger.warning("http_fetch_rate_limited", url=url, retry_after=retry_after)
                     await asyncio.sleep(retry_after)
                     raise httpx.NetworkError("Rate limited")
 
@@ -104,13 +107,16 @@ class HTTPService:
                 return response.text, response.status_code, dict(response.headers)
 
             except httpx.HTTPStatusError as e:
+                logger.warning("http_fetch_status_error", url=url, status_code=e.response.status_code)
                 raise NetworkError(
                     f"HTTP error {e.response.status_code}",
                     {"url": url, "status_code": e.response.status_code},
                 )
             except httpx.TimeoutException:
+                logger.warning("http_fetch_timeout", url=url)
                 raise NetworkError("Request timeout", {"url": url})
             except httpx.NetworkError as e:
+                logger.warning("http_fetch_network_error", url=url, error=str(e))
                 raise NetworkError(str(e), {"url": url})
 
     async def fetch_with_redirect_chain(self, url: str) -> tuple[str, str, int]:

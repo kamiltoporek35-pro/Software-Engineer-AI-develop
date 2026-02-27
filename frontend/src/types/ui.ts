@@ -1,3 +1,5 @@
+export type ExtractionStatusLabel = 'pending' | 'processing' | 'completed' | 'failed';
+
 export type SubmittedUrlItem = {
   id: string;
   url: string;
@@ -5,9 +7,12 @@ export type SubmittedUrlItem = {
   job_id: string | null;
   duplicate_job_id: string | null;
   created_at_ms: number;
+  scraped_at_ms?: number;
+  extraction_status?: ExtractionStatusLabel | null;
+  extraction_error?: string | null;
   appliedAt?: number;
   appliedBy?: string;
-  table?: 'valid' | 'invalid'; // Track which table this job belongs to
+  table?: 'valid' | 'invalid';
 };
 
 export type ModalState =

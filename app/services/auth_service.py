@@ -72,5 +72,6 @@ class AuthService:
         try:
             payload = jwt.decode(token, settings.auth_secret_key, algorithms=["HS256"])
             return payload
-        except jwt.PyJWTError:
+        except jwt.PyJWTError as e:
+            logger.debug("token_verify_failed", error=str(e))
             return None

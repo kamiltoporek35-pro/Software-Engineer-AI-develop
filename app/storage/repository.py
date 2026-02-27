@@ -1,10 +1,13 @@
 from sqlalchemy import select, update, and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.models.database import JobExtraction, APIPatternRegistry
+from app.models.database import JobExtraction, APIPatternRegistry, ValidJob
 from app.models.schemas import ExtractionStatus, ExtractionMethod, JobDescriptionSchema
+from app.core.logging import get_logger
 from datetime import datetime, timedelta
 from typing import Sequence
+
+logger = get_logger(__name__)
 
 
 class JobExtractionRepository:
@@ -44,6 +47,7 @@ class JobExtractionRepository:
             async with self._session.begin_nested():
                 self._session.add(extraction)
                 await self._session.flush()
+            logger.debug("repository_get_or_create_created", extraction_id=extraction.id, normalized_url=normalized_url)
             return extraction, True
         except IntegrityError:
             result = await self._session.execute(
@@ -51,6 +55,7 @@ class JobExtractionRepository:
             )
             existing = result.scalar_one_or_none()
             if existing:
+                logger.debug("repository_get_or_create_existing", extraction_id=existing.id, normalized_url=normalized_url)
                 return existing, False
             raise
 
@@ -86,6 +91,7 @@ class JobExtractionRepository:
         await self._session.execute(
             update(JobExtraction).where(JobExtraction.id == job_id).values(**values)
         )
+        logger.debug("repository_reset_for_refresh", job_id=job_id)
 
     async def get_by_id(self, job_id: str) -> JobExtraction | None:
         result = await self._session.execute(
@@ -131,6 +137,7 @@ class JobExtractionRepository:
         await self._session.execute(
             update(JobExtraction).where(JobExtraction.id == job_id).values(**values)
         )
+        logger.debug("repository_update_status", job_id=job_id, status=status.value)
 
     async def update_extraction_result(
         self,
@@ -183,6 +190,18 @@ class JobExtractionRepository:
             update(JobExtraction)
             .where(JobExtraction.id == job_id)
             .values(retry_count=JobExtraction.retry_count + 1)
+        )
+
+
+class ValidJobRepository:
+    def __init__(self, session: AsyncSession):
+        self._session = session
+
+    async def mark_scraped_by_extraction_id(self, extraction_id: str) -> None:
+        await self._session.execute(
+            update(ValidJob)
+            .where(ValidJob.extraction_id == extraction_id)
+            .values(scraped_at=datetime.utcnow())
         )
 
 

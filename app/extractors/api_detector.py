@@ -31,6 +31,7 @@ class APIDetectorExtractor(BaseExtractor):
 
         json_ld_data = self._find_json_ld(html)
         if not json_ld_data:
+            logger.debug("api_detector_no_json_ld", url=url)
             return ExtractionResult(
                 success=False,
                 method=self.method,
@@ -39,6 +40,7 @@ class APIDetectorExtractor(BaseExtractor):
 
         structured = self._parse_json_ld(json_ld_data)
         if not structured:
+            logger.debug("api_detector_parse_failed", url=url)
             return ExtractionResult(
                 success=False,
                 method=self.method,

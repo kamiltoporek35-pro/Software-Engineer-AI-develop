@@ -7,7 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_
 from app.models.database import ValidJob, InvalidJob
 from app.services.url_manager import URLManager
+from app.core.logging import get_logger
 import tldextract
+
+logger = get_logger(__name__)
 
 
 class DuplicationChecker:
@@ -83,6 +86,7 @@ class DuplicationChecker:
         result = await self.db_session.execute(stmt)
         valid_job = result.scalar_one_or_none()
         if valid_job:
+            logger.debug("duplicate_check_exact_url", match_type="valid_job", job_id=valid_job.id, url=url)
             return True, valid_job.id
         
         # Check in invalid jobs
@@ -93,6 +97,7 @@ class DuplicationChecker:
         result = await self.db_session.execute(stmt)
         invalid_job = result.scalar_one_or_none()
         if invalid_job:
+            logger.debug("duplicate_check_exact_url", match_type="invalid_job", job_id=invalid_job.id, url=url)
             return True, invalid_job.id
 
         # Fallback: re-normalize stored source_url values.
@@ -299,6 +304,7 @@ class DuplicationChecker:
         # 1. Check exact URL duplicates
         is_exact_dup, exact_dup_id = await self.check_exact_url_duplicate(url, company)
         if is_exact_dup:
+            logger.info("comprehensive_duplicate_check_match", match_type="exact_url", job_id=exact_dup_id, url=url)
             return True, {
                 "job_id": exact_dup_id,
                 "similarity_score": 1.0,
@@ -313,12 +319,15 @@ class DuplicationChecker:
         is_company_dup, company_match = await self.check_company_duplicates(url, title, company, description)
         if is_company_dup:
             company_match["duplication_reason"] = "Similar job from same company"
+            logger.info("comprehensive_duplicate_check_match", match_type="company", job_id=company_match.get("job_id"), url=url, score=company_match.get("similarity_score"))
             return True, company_match
         
         # 3. Check cross-company duplicates
         is_cross_dup, cross_match = await self.check_cross_company_duplicates(url, title, company, description)
         if is_cross_dup:
             cross_match["duplication_reason"] = "Similar job posted by different company"
+            logger.info("comprehensive_duplicate_check_match", match_type="cross_company", job_id=cross_match.get("job_id"), url=url)
             return True, cross_match
         
+        logger.debug("comprehensive_duplicate_check_no_match", url=url)
         return False, None

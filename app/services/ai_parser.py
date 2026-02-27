@@ -115,6 +115,7 @@ class AIParser:
         content = content.strip()
 
         if len(content) > MAX_CONTENT_LENGTH:
+            logger.debug("ai_parser_content_truncated", original_length=len(content), max_length=MAX_CONTENT_LENGTH)
             content = content[:MAX_CONTENT_LENGTH] + "..."
 
         return content
@@ -147,6 +148,9 @@ async def init_ai_parser() -> None:
     settings = get_settings()
     if settings.openai_api_key:
         await _ai_parser.initialize()
+        logger.info("ai_parser_initialized", model=settings.openai_model)
+    else:
+        logger.warning("ai_parser_skipped", reason="openai_api_key_not_configured")
 
 
 def get_ai_parser() -> AIParser:

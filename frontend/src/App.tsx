@@ -192,7 +192,14 @@ function App() {
         apiClient.get(`/jobs/invalid?limit=2000`),
       ]);
 
-      const valid = validRes.data as Array<{ id: string; source_url: string; created_at: string }>;
+      const valid = validRes.data as Array<{
+        id: string;
+        source_url: string;
+        created_at: string;
+        scraped_at: string | null;
+        extraction_status: string | null;
+        extraction_error: string | null;
+      }>;
       const invalid = invalidRes.data as Array<{
         id: string;
         source_url: string;
@@ -202,15 +209,21 @@ function App() {
       }>;
 
       setUniqueUrls(
-        valid.map((j) => ({
-          id: j.id,
-          url: j.source_url,
-          message: 'Job submitted successfully',
-          job_id: j.id,
-          duplicate_job_id: null,
-          created_at_ms: Date.parse(j.created_at),
-          table: 'valid' as const,
-        })),
+        valid.map((j) => {
+          const scrapedMs = j.scraped_at ? Date.parse(j.scraped_at) : NaN;
+          return {
+            id: j.id,
+            url: j.source_url,
+            message: 'Job submitted successfully',
+            job_id: j.id,
+            duplicate_job_id: null,
+            created_at_ms: Date.parse(j.created_at),
+            scraped_at_ms: Number.isNaN(scrapedMs) ? undefined : scrapedMs,
+            extraction_status: j.extraction_status ?? undefined,
+            extraction_error: j.extraction_error ?? undefined,
+            table: 'valid' as const,
+          };
+        }),
       );
 
       setDuplicateUrls(
@@ -236,6 +249,16 @@ function App() {
       void refreshLists();
     }
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !uniqueUrls.length) return;
+    const hasInProgress = uniqueUrls.some(
+      (u) => u.extraction_status === 'pending' || u.extraction_status === 'processing'
+    );
+    if (!hasInProgress) return;
+    const interval = setInterval(() => void refreshLists(), 5000);
+    return () => clearInterval(interval);
+  }, [isAuthenticated, uniqueUrls, uniqueUrls.length]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();

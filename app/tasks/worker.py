@@ -8,8 +8,23 @@ logger = get_logger(__name__)
 
 
 async def extract_job(ctx: dict, job_id: str, url: str) -> dict:
+    logger.info("worker_extract_job_started", job_id=job_id, url=url)
     service = ExtractionService()
-    return await service.process_job(job_id, url)
+    result = await service.process_job(job_id, url)
+    if result.get("status") == "completed":
+        logger.info(
+            "worker_extract_job_completed",
+            job_id=job_id,
+            method=result.get("method"),
+        )
+    elif result.get("status") == "failed":
+        logger.error(
+            "extract_job_failed",
+            job_id=job_id,
+            url=url,
+            error=result.get("error", "Unknown error"),
+        )
+    return result
 
 
 class WorkerSettings:

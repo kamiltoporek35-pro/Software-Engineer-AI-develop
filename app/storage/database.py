@@ -62,6 +62,7 @@ async def close_database() -> None:
     if _engine:
         await _engine.dispose()
         _engine = None
+        logger.info("database_closed")
 
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
@@ -89,5 +90,6 @@ async def check_database_connection() -> bool:
         async with _engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
         return True
-    except Exception:
+    except Exception as e:
+        logger.debug("database_connection_check_failed", error=str(e))
         return False

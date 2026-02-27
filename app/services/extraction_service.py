@@ -1,7 +1,7 @@
 import logging
 from app.models.schemas import ExtractionMethod, ExtractionStatus, JobDescriptionSchema
 from app.storage.database import get_session
-from app.storage.repository import JobExtractionRepository
+from app.storage.repository import JobExtractionRepository, ValidJobRepository
 from app.services.http_client import HTTPService
 from app.services.ai_parser import get_ai_parser
 from app.services.validator import validate_job_data
@@ -31,6 +31,7 @@ class ExtractionService:
             repository = JobExtractionRepository(session)
             await repository.update_status(job_id, ExtractionStatus.PROCESSING)
 
+        last_error: str | None = None
         try:
             # 1. Fetch content
             html_content, status_code, headers = await self.http_service.fetch(url)
@@ -46,18 +47,16 @@ class ExtractionService:
                         result.confidence,
                         html_content
                     )
+                if result.error:
+                    last_error = result.error
 
             # 3. Try HTML Extraction
             result = await self.html_extractor.extract(url, html_content)
             if result.success and result.structured_data:
-                # Use AI to parse/refine the description if needed
                 ai_parser = get_ai_parser()
                 description = result.structured_data.get("description", html_content)
                 job_data, confidence = await ai_parser.parse(description)
-                
-                # Merge HTML extracted fields if AI missed them or to reinforce
                 self._merge_job_data(job_data, result.structured_data)
-
                 validation = validate_job_data(job_data, confidence)
                 if validation.is_valid:
                     return await self._save_result(
@@ -67,13 +66,15 @@ class ExtractionService:
                         validation.adjusted_confidence,
                         html_content
                     )
+                last_error = f"Validation failed: {', '.join(validation.errors)}"
+            elif result.error:
+                last_error = result.error
 
             # 4. Try Browser Extraction (if enabled/available)
             browser_result = await self.browser_extractor.extract(url)
             if browser_result.success and browser_result.raw_content:
                 ai_parser = get_ai_parser()
                 job_data, confidence = await ai_parser.parse(browser_result.raw_content)
-                
                 validation = validate_job_data(job_data, confidence)
                 if validation.is_valid:
                     return await self._save_result(
@@ -83,14 +84,17 @@ class ExtractionService:
                         validation.adjusted_confidence,
                         browser_result.raw_content
                     )
-                else:
-                    return await self._save_failed(
-                        job_id,
-                        f"Validation failed: {', '.join(validation.errors)}"
-                    )
+                return await self._save_failed(
+                    job_id,
+                    f"Validation failed: {', '.join(validation.errors)}"
+                )
+            if browser_result.error:
+                last_error = browser_result.error
 
-            # If all failed
-            return await self._save_failed(job_id, "All extraction methods failed")
+            final_message = "All extraction methods failed"
+            if last_error:
+                final_message = f"{final_message}: {last_error}"
+            return await self._save_failed(job_id, final_message)
 
         except Exception as e:
             logger.error("extraction_service_failed", job_id=job_id, error=str(e))
@@ -161,6 +165,8 @@ class ExtractionService:
                 confidence,
                 raw_html,
             )
+            valid_repo = ValidJobRepository(session)
+            await valid_repo.mark_scraped_by_extraction_id(job_id)
 
         logger.info(
             "extraction_completed",
@@ -177,6 +183,10 @@ class ExtractionService:
             await repository.update_status(job_id, ExtractionStatus.FAILED, error)
             await repository.increment_retry(job_id)
 
-        logger.error("extraction_failed_final", job_id=job_id, error=error)
+        logger.error(
+            "extraction_failed_final",
+            job_id=job_id,
+            error=error,
+        )
 
         return {"job_id": job_id, "status": "failed", "error": error}

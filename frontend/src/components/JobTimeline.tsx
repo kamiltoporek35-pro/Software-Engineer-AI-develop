@@ -603,6 +603,32 @@ export function JobTimeline({
                             >
                               <div className="truncate text-sm font-medium text-slate-700 hover:text-blue-600 hover:underline">{item.url}</div>
                             </a>
+                            {item.table === 'valid' && (() => {
+                              const status = item.extraction_status;
+                              if (status === 'pending') {
+                                return <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600" title="Queued">Pending</span>;
+                              }
+                              if (status === 'processing') {
+                                return <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700" title="Scraping in progress">Processing</span>;
+                              }
+                              if (status === 'completed' || item.scraped_at_ms != null) {
+                                return <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-700" title="Content scraped">Scraped</span>;
+                              }
+                              if (status === 'failed') {
+                                const err = item.extraction_error ?? 'Scraping failed';
+                                return (
+                                  <span className="shrink-0 flex flex-col items-end gap-0.5 max-w-[200px]">
+                                    <span className="rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700">
+                                      Failed
+                                    </span>
+                                    <span className="text-[10px] text-red-600 truncate w-full text-right" title={err}>
+                                      {err}
+                                    </span>
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
                           </div>
 
                           <button

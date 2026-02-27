@@ -78,6 +78,8 @@ class ValidJob(Base):
     industry = Column(String(200), nullable=True)
     raw_metadata = Column(JSON, default=dict)
     similarity_hash = Column(String(64), nullable=True, index=True)
+    extraction_id = Column(String(36), nullable=True, index=True)
+    scraped_at = Column(DateTime, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)

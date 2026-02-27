@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from logging.config import fileConfig
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
@@ -13,6 +14,8 @@ if config.config_file_name is not None:
 from app.models.database import Base
 from app.core.config import get_settings
 
+logger = logging.getLogger("alembic.env")
+
 target_metadata = Base.metadata
 
 
@@ -22,6 +25,7 @@ def get_url():
 
 
 def run_migrations_offline() -> None:
+    logger.info("alembic_migrations_offline_start")
     url = get_url()
     context.configure(
         url=url,
@@ -32,6 +36,7 @@ def run_migrations_offline() -> None:
 
     with context.begin_transaction():
         context.run_migrations()
+    logger.info("alembic_migrations_offline_complete")
 
 
 def do_run_migrations(connection: Connection) -> None:
@@ -57,7 +62,9 @@ async def run_async_migrations() -> None:
 
 
 def run_migrations_online() -> None:
+    logger.info("alembic_migrations_online_start")
     asyncio.run(run_async_migrations())
+    logger.info("alembic_migrations_online_complete")
 
 
 if context.is_offline_mode():

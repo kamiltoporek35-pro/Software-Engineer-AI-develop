@@ -1,3 +1,22 @@
+#!/usr/bin/env python3
+"""
+Worker startup script. Applies Windows Python 3.13 subprocess fix
+before any asyncio use.
+"""
+import asyncio
+import sys
+
+# Setup logging first so all output is visible (stderr, unbuffered)
+from app.core.logging import setup_logging
+
+setup_logging()
+
+if sys.platform == "win32":
+    try:
+        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+    except Exception:
+        pass
+
 from arq import run_worker
 from app.tasks.worker import WorkerSettings, extract_job
 from app.storage.database import init_database, close_database
@@ -13,7 +32,6 @@ logger = get_logger(__name__)
 
 
 async def startup(ctx):
-    setup_logging()
     logger.info("worker_startup_begin")
     await init_database()
     await init_http_client()
@@ -34,6 +52,13 @@ class WorkerConfig(WorkerSettings):
     on_startup = startup
     on_shutdown = shutdown
     functions = [extract_job]
+    # arq's get_kwargs uses __dict__ (own attrs only, not inherited).
+    # We must redeclare these so they appear in WorkerConfig.__dict__,
+    # otherwise the Worker falls back to arq defaults.
+    queue_name = WorkerSettings.queue_name
+    job_timeout = WorkerSettings.job_timeout
+    max_tries = WorkerSettings.max_tries
+    redis_settings = WorkerSettings.redis_settings()
 
 
 if __name__ == "__main__":

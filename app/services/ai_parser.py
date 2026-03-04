@@ -1,7 +1,7 @@
 import json
 import re
-from openai import AsyncOpenAI
 from app.core.config import get_settings
+from app.core.openai_client import get_openai_client
 from app.core.logging import get_logger
 from app.core.exceptions import AIParsingError
 from app.models.schemas import JobDescriptionSchema
@@ -34,12 +34,6 @@ MAX_CONTENT_LENGTH = 50000
 class AIParser:
     def __init__(self):
         self._settings = get_settings()
-        self._client: AsyncOpenAI | None = None
-
-    async def initialize(self) -> None:
-        if not self._settings.openai_api_key:
-            raise AIParsingError("OpenAI API key not configured")
-        self._client = AsyncOpenAI(api_key=self._settings.openai_api_key)
 
     @retry(
         stop=stop_after_attempt(3),
@@ -47,13 +41,11 @@ class AIParser:
         reraise=True,
     )
     async def parse(self, content: str) -> tuple[JobDescriptionSchema, float]:
-        if not self._client:
-            await self.initialize()
-
+        client = get_openai_client()
         truncated_content = self._truncate_content(content)
 
         try:
-            response = await self._client.chat.completions.create(
+            response = await client.chat.completions.create(
                 model=self._settings.openai_model,
                 messages=[
                     {
@@ -147,8 +139,11 @@ async def init_ai_parser() -> None:
     _ai_parser = AIParser()
     settings = get_settings()
     if settings.openai_api_key:
-        await _ai_parser.initialize()
-        logger.info("ai_parser_initialized", model=settings.openai_model)
+        try:
+            get_openai_client()
+            logger.info("ai_parser_initialized", model=settings.openai_model)
+        except AIParsingError:
+            logger.warning("ai_parser_skipped", reason="openai_api_key_not_configured")
     else:
         logger.warning("ai_parser_skipped", reason="openai_api_key_not_configured")
 

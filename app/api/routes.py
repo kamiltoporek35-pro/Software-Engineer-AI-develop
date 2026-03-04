@@ -13,18 +13,20 @@ from app.models.schemas import (
     ValidJobResponse,
     InvalidJobResponse,
     JobSubmissionResponse,
+    JobMatchResponse,
 )
-from app.models.auth_schemas import SignupRequest, LoginRequest, AuthResponse, UserResponse
+from app.models.auth_schemas import SignupRequest, LoginRequest, AuthResponse, UserResponse, ProfileUpdateRequest
+from app.models.profile_schemas import ProfileResponse, ProfileCreateRequest
 from app.storage.database import get_session, check_database_connection
-from app.storage.repository import JobExtractionRepository
-from app.storage.user_repository import UserRepository
+from app.storage.repository import JobExtractionRepository, JobMatchRepository, ValidJobRepository
+from app.storage.user_repository import UserRepository, _profile_display_name
 from app.services.url_manager import URLManager
 from app.services.deduplication import DeduplicationService
 from app.services.duplication_checker import DuplicationChecker
 from app.extractors.browser_extractor import get_browser_pool_safe
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.models.database import ValidJob, InvalidJob, JobExtraction
+from app.models.database import ValidJob, InvalidJob, JobExtraction, JobMatchResult, JobMatchInProgress
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime
@@ -177,35 +179,194 @@ async def read_users_me(current_user: dict = Depends(get_current_user)) -> UserR
         return UserResponse(
             id=user.id,
             email=user.email,
+            name=getattr(user, "name", None),
             is_active=user.is_active,
             created_at=user.created_at
         )
 
 
+@router.patch("/auth/profile", response_model=UserResponse)
+async def update_profile(
+    request: ProfileUpdateRequest,
+    current_user: dict = Depends(get_current_user),
+) -> UserResponse:
+    """Update current user profile (e.g. display name)"""
+    user_id = current_user.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+    async with get_session() as session:
+        user_repo = UserRepository(session)
+        user = await user_repo.get_by_id(user_id)
+        if not user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+        name_value = request.name.strip() if request.name and request.name.strip() else None
+        await user_repo.update_user(user_id, name=name_value)
+        await session.commit()
+
+        user = await user_repo.get_by_id(user_id)
+        return UserResponse(
+            id=user.id,
+            email=user.email,
+            name=getattr(user, "name", None),
+            is_active=user.is_active,
+            created_at=user.created_at
+        )
+
+
+# ---- User profile (single profile per account) ----
+
+def _user_to_profile_response(u) -> ProfileResponse:
+    name = _profile_display_name(getattr(u, "name_first", None), getattr(u, "name_middle", None), getattr(u, "name_last", None))
+    return ProfileResponse(
+        user_id=u.id,
+        name=name or getattr(u, "name", None) or "",
+        name_first=getattr(u, "name_first", None),
+        name_middle=getattr(u, "name_middle", None),
+        name_last=getattr(u, "name_last", None),
+        title=getattr(u, "profile_title", None),
+        email=getattr(u, "profile_email", None),
+        phone_country_code=getattr(u, "phone_country_code", None),
+        phone_number=getattr(u, "phone_number", None),
+        linkedin_url=getattr(u, "linkedin_url", None),
+        github_url=getattr(u, "github_url", None),
+        profile_summary=getattr(u, "profile_summary", None),
+        technical_skills=getattr(u, "technical_skills", None) or [],
+        work_experience=getattr(u, "work_experience", None) or [],
+        education=getattr(u, "education", None) or [],
+        certificates=getattr(u, "certificates", None) or [],
+        extra=getattr(u, "extra", None) or [],
+        created_at=u.created_at,
+        updated_at=u.updated_at,
+    )
+
+
+def _request_to_profile_data(req) -> dict:
+    return {
+        "name_first": req.name_first,
+        "name_middle": req.name_middle,
+        "name_last": req.name_last,
+        "title": req.title,
+        "email": req.email,
+        "phone_country_code": req.phone_country_code,
+        "phone_number": req.phone_number,
+        "linkedin_url": req.linkedin_url,
+        "github_url": req.github_url,
+        "profile_summary": req.profile_summary,
+        "technical_skills": [b.model_dump() for b in req.technical_skills],
+        "work_experience": [b.model_dump() for b in req.work_experience],
+        "education": [b.model_dump() for b in req.education],
+        "certificates": [b.model_dump() for b in req.certificates],
+        "extra": list(req.extra),
+    }
+
+
+@router.get("/profile", response_model=ProfileResponse)
+async def get_profile(current_user: dict = Depends(get_current_user)) -> ProfileResponse:
+    """Get current user's profile."""
+    user_id = current_user.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+    async with get_session() as session:
+        repo = UserRepository(session)
+        user = await repo.get_by_id(user_id)
+        if not user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+        return _user_to_profile_response(user)
+
+
+@router.put("/profile", response_model=ProfileResponse)
+async def put_profile(
+    request: ProfileCreateRequest,
+    current_user: dict = Depends(get_current_user),
+) -> ProfileResponse:
+    """Create or update current user's profile."""
+    user_id = current_user.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+    async with get_session() as session:
+        repo = UserRepository(session)
+        user = await repo.update_profile(user_id, _request_to_profile_data(request))
+        if not user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+        await session.refresh(user)
+        return _user_to_profile_response(user)
+
+
+@router.get("/profile/openai-text")
+async def get_profile_openai_text(current_user: dict = Depends(get_current_user)) -> dict:
+    """Get cached OpenAI-ready profile text for use in OpenAI API calls."""
+    user_id = current_user.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+    async with get_session() as session:
+        repo = UserRepository(session)
+        text = await repo.get_profile_openai_text(user_id)
+        return {"profile_openai_text": text}
+
+
 async def try_get_redis_pool():
+    """Get Redis/Memurai pool for job queue. Returns None on any connection failure."""
     try:
         from app.tasks.worker import get_redis_pool
         pool = await get_redis_pool()
         await pool.ping()
         return pool
-    except Exception:
+    except Exception as e:
+        logger.warning(
+            "redis_pool_unavailable",
+            error=str(e),
+            hint="Jobs will use background_tasks fallback. For async processing, ensure Memurai/Redis is running and worker is started: python run_worker.py",
+        )
         return None
+
+
+async def _has_active_arq_worker(pool) -> bool:
+    """Check if at least one arq worker is actively consuming the queue."""
+    try:
+        keys = await pool.keys("arq:worker:*")
+        return len(keys) > 0
+    except Exception:
+        return False
 
 
 async def enqueue_extraction(
     extraction_id: str,
     url: str,
     *,
+    user_id: str | None = None,
     background_tasks: BackgroundTasks | None = None,
 ) -> None:
     pool = await try_get_redis_pool()
-    if pool:
-        await pool.enqueue_job("extract_job", extraction_id, url)
+    if pool and await _has_active_arq_worker(pool):
+        if user_id:
+            await pool.enqueue_job("extract_job", extraction_id, url, user_id)
+        else:
+            await pool.enqueue_job("extract_job", extraction_id, url)
         await pool.close()
-        logger.info("extraction_enqueued_redis", extraction_id=extraction_id, url=url)
-    elif background_tasks:
-        background_tasks.add_task(process_extraction_sync, extraction_id, url)
-        logger.info("extraction_enqueued_sync", extraction_id=extraction_id, url=url)
+        logger.info(
+            "extraction_enqueued_redis",
+            extraction_id=extraction_id,
+            url=url,
+            queue="job_extraction",
+        )
+    else:
+        if pool:
+            await pool.close()
+            logger.warning(
+                "redis_available_but_no_worker",
+                extraction_id=extraction_id,
+                hint="Redis is reachable but no arq worker is running. Falling back to in-process execution. Start worker: python run_worker.py",
+            )
+        if background_tasks:
+            background_tasks.add_task(process_extraction_sync, extraction_id, url, user_id)
+            logger.info("extraction_enqueued_sync", extraction_id=extraction_id, url=url)
+        else:
+            logger.error("extraction_not_enqueued", extraction_id=extraction_id, reason="No worker and no background_tasks available")
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -250,18 +411,38 @@ async def health_check() -> HealthResponse:
     )
 
 
-async def process_extraction_sync(job_id: str, url: str) -> None:
+async def process_extraction_sync(
+    job_id: str,
+    url: str,
+    user_id: str | None = None,
+) -> None:
     from app.services.extraction_service import ExtractionService
+    from app.storage.repository import ValidJobRepository
+    from app.services.job_match_orchestrator import run_job_match_analysis
 
     try:
         service = ExtractionService()
-        await service.process_job(job_id, url)
+        result = await service.process_job(job_id, url)
+        # Run job match analysis when extraction completes (sync fallback path)
+        if user_id and result.get("status") == "completed":
+            async with get_session() as session:
+                valid_repo = ValidJobRepository(session)
+                valid_job = await valid_repo.get_by_extraction_id(job_id)
+                if valid_job:
+                    try:
+                        await run_job_match_analysis(valid_job.id, user_id)
+                    except Exception as match_err:
+                        logger.warning("sync_job_match_failed", valid_job_id=valid_job.id, error=str(match_err))
     except Exception as e:
         logger.error("sync_extraction_failed", job_id=job_id, error=str(e))
 
 
 @router.post("/extract", response_model=ExtractionResponse, dependencies=[Depends(get_current_user)])
-async def extract_job(request: ExtractionRequest, background_tasks: BackgroundTasks) -> ExtractionResponse:
+async def extract_job(
+    request: ExtractionRequest,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+) -> ExtractionResponse:
     url = str(request.url)
 
     is_valid, error = URLManager.validate_url(url)
@@ -285,7 +466,9 @@ async def extract_job(request: ExtractionRequest, background_tasks: BackgroundTa
             return _build_response(extraction)
 
         if extraction.status == ExtractionStatus.PENDING:
-            await enqueue_extraction(extraction.id, url, background_tasks=background_tasks)
+            await enqueue_extraction(
+                extraction.id, url, user_id=current_user.get("user_id"), background_tasks=background_tasks
+            )
             logger.info("extract_job_created", job_id=extraction.id, url=url, is_duplicate=is_duplicate)
         else:
             logger.debug("extract_job_existing", job_id=extraction.id, status=extraction.status.value)
@@ -294,7 +477,11 @@ async def extract_job(request: ExtractionRequest, background_tasks: BackgroundTa
 
 
 @router.post("/extract/batch", response_model=BatchExtractionResponse, dependencies=[Depends(get_current_user)])
-async def extract_batch(request: BatchExtractionRequest, background_tasks: BackgroundTasks) -> BatchExtractionResponse:
+async def extract_batch(
+    request: BatchExtractionRequest,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+) -> BatchExtractionResponse:
     job_ids = []
     duplicate_count = 0
     seen_normalized: set[str] = set()
@@ -326,7 +513,12 @@ async def extract_batch(request: BatchExtractionRequest, background_tasks: Backg
             if is_duplicate:
                 duplicate_count += 1
             elif extraction.status == ExtractionStatus.PENDING:
-                await enqueue_extraction(extraction.id, url_str, background_tasks=background_tasks)
+                await enqueue_extraction(
+                    extraction.id,
+                    url_str,
+                    user_id=current_user.get("user_id"),
+                    background_tasks=background_tasks,
+                )
 
     logger.info(
         "extract_batch_completed",
@@ -387,13 +579,17 @@ def _build_response(extraction) -> ExtractionResponse:
         job_data=job_data,
         created_at=extraction.created_at,
         completed_at=extraction.completed_at,
-        error_message=extraction.error_message,
+        error_message=None,  # Never expose internal errors to frontend; log server-side only
         confidence_score=extraction.confidence_score,
     )
 
 
 @router.post("/jobs/submit", response_model=JobSubmissionResponse, dependencies=[Depends(get_current_user)])
-async def submit_job(request: JobSubmissionRequest) -> JobSubmissionResponse:
+async def submit_job(
+    request: JobSubmissionRequest,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+) -> JobSubmissionResponse:
     """Submit a job link for duplication checking"""
     
     # Validate URL
@@ -641,8 +837,16 @@ async def submit_job(request: JobSubmissionRequest) -> JobSubmissionResponse:
                 valid_job.scraped_at = extraction.completed_at
             await session.commit()
 
-            if extraction.status != ExtractionStatus.COMPLETED and created:
-                await enqueue_extraction(extraction.id, request.url)
+            # Enqueue whenever extraction is not completed (new or stuck PENDING).
+            # Only requiring "created" left existing-but-never-processed extractions (e.g. from
+            # /extract or a previous submit when worker was down) stuck in PENDING forever.
+            if extraction.status != ExtractionStatus.COMPLETED:
+                await enqueue_extraction(
+                    extraction.id,
+                    request.url,
+                    user_id=current_user.get("user_id"),
+                    background_tasks=background_tasks,
+                )
 
             logger.info("jobs_submit_valid_created", job_id=valid_job.id, url=request.url, extraction_id=extraction.id)
             return JobSubmissionResponse(
@@ -655,14 +859,32 @@ async def submit_job(request: JobSubmissionRequest) -> JobSubmissionResponse:
 
 
 @router.get("/jobs/valid", response_model=list[ValidJobResponse], dependencies=[Depends(get_current_user)])
-async def get_valid_jobs(limit: int = 50, offset: int = 0) -> list[ValidJobResponse]:
+async def get_valid_jobs(
+    limit: int = 50,
+    offset: int = 0,
+    current_user: dict = Depends(get_current_user),
+) -> list[ValidJobResponse]:
     """Get valid jobs (todo-jobs)"""
     logger.debug("get_valid_jobs", limit=limit, offset=offset)
+    user_id = current_user.get("user_id")
     async with get_session() as session:
         stmt = (
-            select(ValidJob, JobExtraction.status, JobExtraction.error_message)
+            select(
+                ValidJob,
+                JobExtraction.status,
+                JobMatchResult.overall_score,
+                JobMatchInProgress.id.label("match_progress_id"),
+            )
             .select_from(ValidJob)
             .outerjoin(JobExtraction, ValidJob.extraction_id == JobExtraction.id)
+            .outerjoin(
+                JobMatchResult,
+                (JobMatchResult.valid_job_id == ValidJob.id) & (JobMatchResult.user_id == user_id),
+            )
+            .outerjoin(
+                JobMatchInProgress,
+                (JobMatchInProgress.valid_job_id == ValidJob.id) & (JobMatchInProgress.user_id == user_id),
+            )
             .where(ValidJob.is_active == True)
             .order_by(ValidJob.created_at.desc())
             .limit(limit)
@@ -685,13 +907,16 @@ async def get_valid_jobs(limit: int = 50, offset: int = 0) -> list[ValidJobRespo
                 industry=job.industry,
                 similarity_hash=job.similarity_hash,
                 scraped_at=job.scraped_at,
+                extraction_id=job.extraction_id,
                 extraction_status=ext_status.value if ext_status else None,
-                extraction_error=ext_error,
+                match_overall_score=match_score,
+                match_status="processing" if (match_progress_id and match_score is None) else None,
+                click_count=getattr(job, "click_count", 0) or 0,
                 is_active=job.is_active,
                 created_at=job.created_at,
                 updated_at=job.updated_at,
             )
-            for job, ext_status, ext_error in rows
+            for job, ext_status, match_score, match_progress_id in rows
         ]
 
 
@@ -699,7 +924,7 @@ async def get_valid_jobs(limit: int = 50, offset: int = 0) -> list[ValidJobRespo
 async def get_valid_job(job_id: str) -> ValidJobResponse:
     async with get_session() as session:
         stmt = (
-            select(ValidJob, JobExtraction.status, JobExtraction.error_message)
+            select(ValidJob, JobExtraction.status)
             .select_from(ValidJob)
             .outerjoin(JobExtraction, ValidJob.extraction_id == JobExtraction.id)
             .where(ValidJob.id == job_id)
@@ -709,7 +934,7 @@ async def get_valid_job(job_id: str) -> ValidJobResponse:
         if not row:
             logger.warning("get_valid_job_not_found", job_id=job_id)
             raise HTTPException(status_code=404, detail="Valid job not found")
-        job, ext_status, ext_error = row
+        job, ext_status = row
         return ValidJobResponse(
             id=job.id,
             source_url=job.source_url,
@@ -724,12 +949,170 @@ async def get_valid_job(job_id: str) -> ValidJobResponse:
             industry=job.industry,
             similarity_hash=job.similarity_hash,
             scraped_at=job.scraped_at,
+            extraction_id=job.extraction_id,
             extraction_status=ext_status.value if ext_status else None,
-            extraction_error=ext_error,
+            click_count=getattr(job, "click_count", 0) or 0,
             is_active=job.is_active,
             created_at=job.created_at,
             updated_at=job.updated_at,
         )
+
+
+@router.post("/jobs/valid/{job_id}/click", response_model=dict)
+async def record_job_click(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Record a click on a job URL. Returns updated click_count."""
+    from sqlalchemy import update
+
+    async with get_session() as session:
+        r = await session.execute(
+            select(ValidJob).where(ValidJob.id == job_id, ValidJob.is_active == True)
+        )
+        job = r.scalar_one_or_none()
+        if not job:
+            raise HTTPException(status_code=404, detail="Valid job not found")
+        new_count = (getattr(job, "click_count", 0) or 0) + 1
+        await session.execute(
+            update(ValidJob).where(ValidJob.id == job_id).values(click_count=new_count)
+        )
+        await session.commit()
+    return {"click_count": new_count}
+
+
+@router.get("/jobs/valid/{job_id}/match", response_model=JobMatchResponse, dependencies=[Depends(get_current_user)])
+async def get_job_match(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+) -> JobMatchResponse:
+    """Get cached AI job–profile match for the current user. Returns 404 if not yet analyzed."""
+    user_id = current_user.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    async with get_session() as session:
+        match_repo = JobMatchRepository(session)
+        match_result = await match_repo.get(job_id, user_id)
+        if not match_result:
+            raise HTTPException(status_code=404, detail="Job match not yet analyzed")
+        return JobMatchResponse(
+            valid_job_id=match_result.valid_job_id,
+            overall_score=match_result.overall_score,
+            dimension_scores=match_result.dimension_scores,
+            summary=match_result.summary or "",
+            strengths=match_result.strengths or [],
+            gaps=match_result.gaps or [],
+            recommendation=match_result.recommendation or "moderate_match",
+            created_at=match_result.created_at,
+        )
+
+
+@router.post("/jobs/valid/{job_id}/match", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(get_current_user)])
+async def trigger_job_match(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+):
+    """Trigger AI job–profile match analysis. Returns 202 when queued, or 200 if already cached."""
+    from app.storage.repository import JobMatchInProgressRepository
+
+    user_id = current_user.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    async with get_session() as session:
+        match_repo = JobMatchRepository(session)
+        existing = await match_repo.get(job_id, user_id)
+        if existing:
+            return {"status": "cached", "message": "Match already computed"}
+        progress_repo = JobMatchInProgressRepository(session)
+        in_prog = await session.execute(
+            select(JobMatchInProgress).where(
+                JobMatchInProgress.valid_job_id == job_id,
+                JobMatchInProgress.user_id == user_id,
+            )
+        )
+        if in_prog.scalar_one_or_none():
+            return {"status": "queued", "message": "Match analysis already in progress"}
+        valid_repo = ValidJobRepository(session)
+        r = await session.execute(select(ValidJob).where(ValidJob.id == job_id, ValidJob.is_active == True))
+        valid_job = r.scalar_one_or_none()
+        if not valid_job or not valid_job.extraction_id:
+            raise HTTPException(status_code=400, detail="Job has no scraped description yet")
+        extraction_repo = JobExtractionRepository(session)
+        extraction = await extraction_repo.get_by_id(valid_job.extraction_id)
+        if not extraction or extraction.status != ExtractionStatus.COMPLETED:
+            raise HTTPException(status_code=400, detail="Job description not yet scraped")
+        await progress_repo.add(job_id, user_id)
+        await session.commit()
+    pool = await try_get_redis_pool()
+    if pool and await _has_active_arq_worker(pool):
+        await pool.enqueue_job("analyze_job_match", job_id, user_id)
+        await pool.close()
+        return {"status": "queued", "message": "Match analysis queued"}
+    if background_tasks:
+        from app.services.job_match_orchestrator import run_job_match_analysis
+        background_tasks.add_task(run_job_match_analysis, job_id, user_id)
+        return {"status": "queued", "message": "Match analysis started in background"}
+    raise HTTPException(status_code=503, detail="No worker available to process match analysis")
+
+
+class RescrapeRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+
+
+@router.post("/jobs/valid/{job_id}/rescrape", dependencies=[Depends(get_current_user)])
+async def rescrape_valid_job(
+    job_id: str,
+    request: RescrapeRequest,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+):
+    """Reset extraction for a valid job and re-enqueue it for scraping. Uses the URL from the request to ensure we scrape exactly the URL the user clicked on."""
+    is_valid, error = URLManager.validate_url(request.url)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=f"Invalid URL: {error}")
+
+    async with get_session() as session:
+        stmt = (
+            select(ValidJob)
+            .where(ValidJob.id == job_id, ValidJob.is_active == True)
+        )
+        result = await session.execute(stmt)
+        valid_job = result.scalar_one_or_none()
+        if not valid_job:
+            raise HTTPException(status_code=404, detail="Valid job not found")
+
+        extraction_id = valid_job.extraction_id
+        source_url = request.url.strip()
+        duplication_checker = DuplicationChecker(session)
+        normalized_url = duplication_checker.normalize_url(source_url)
+        domain = duplication_checker.extract_domain(source_url)
+
+        if not extraction_id:
+            repo = JobExtractionRepository(session)
+            extraction, _ = await repo.get_or_create(
+                source_url=source_url,
+                normalized_url=normalized_url,
+                domain=domain,
+            )
+            valid_job.extraction_id = extraction.id
+            valid_job.scraped_at = None
+            await session.commit()
+            extraction_id = extraction.id
+        else:
+            repo = JobExtractionRepository(session)
+            await repo.reset_for_refresh(extraction_id, source_url, domain)
+            valid_job.scraped_at = None
+            await session.commit()
+
+    await enqueue_extraction(
+        extraction_id,
+        source_url,
+        user_id=current_user.get("user_id"),
+        background_tasks=background_tasks,
+    )
+    logger.info("rescrape_enqueued", job_id=job_id, extraction_id=extraction_id, url=source_url)
+    return {"status": "ok", "extraction_id": extraction_id}
 
 
 @router.get("/jobs/invalid", response_model=list[InvalidJobResponse], dependencies=[Depends(get_current_user)])

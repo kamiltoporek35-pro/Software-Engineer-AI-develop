@@ -60,12 +60,23 @@ async def close_http_client() -> None:
     if _client:
         await _client.aclose()
         _client = None
-        logger.info("http_client_closed")
+    logger.info("http_client_closed")
 
 
 def get_random_headers() -> dict[str, str]:
     headers = ACCEPT_HEADERS.copy()
     headers["User-Agent"] = random.choice(USER_AGENTS)
+    return headers
+
+
+def get_json_headers() -> dict[str, str]:
+    """Headers for JSON API requests (e.g. Ashby, vendor APIs)."""
+    headers = {
+        "Accept": "application/json",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Encoding": "gzip, deflate, br",
+        "User-Agent": random.choice(USER_AGENTS),
+    }
     return headers
 
 
@@ -92,6 +103,53 @@ class HTTPService:
 
                 logger.info(
                     "http_fetch",
+                    url=url,
+                    status_code=response.status_code,
+                    content_length=len(response.content),
+                )
+
+                if response.status_code == 429:
+                    retry_after = int(response.headers.get("Retry-After", 60))
+                    logger.warning("http_fetch_rate_limited", url=url, retry_after=retry_after)
+                    await asyncio.sleep(retry_after)
+                    raise httpx.NetworkError("Rate limited")
+
+                response.raise_for_status()
+                return response.text, response.status_code, dict(response.headers)
+
+            except httpx.HTTPStatusError as e:
+                logger.warning("http_fetch_status_error", url=url, status_code=e.response.status_code)
+                raise NetworkError(
+                    f"HTTP error {e.response.status_code}",
+                    {"url": url, "status_code": e.response.status_code},
+                )
+            except httpx.TimeoutException:
+                logger.warning("http_fetch_timeout", url=url)
+                raise NetworkError("Request timeout", {"url": url})
+            except httpx.NetworkError as e:
+                logger.warning("http_fetch_network_error", url=url, error=str(e))
+                raise NetworkError(str(e), {"url": url})
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_exception_type((httpx.TimeoutException, httpx.NetworkError)),
+        reraise=True,
+    )
+    async def fetch_json(self, url: str) -> tuple[str, int, dict[str, str]]:
+        """Fetch URL with Accept: application/json for API endpoints."""
+        if not _client or not _semaphore:
+            raise NetworkError("HTTP client not initialized")
+
+        async with _semaphore:
+            await asyncio.sleep(1 / self._settings.rate_limit_requests_per_second)
+
+            try:
+                headers = get_json_headers()
+                response = await _client.get(url, headers=headers)
+
+                logger.info(
+                    "http_fetch_json",
                     url=url,
                     status_code=response.status_code,
                     content_length=len(response.content),

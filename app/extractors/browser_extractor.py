@@ -44,14 +44,6 @@ class BrowserPool:
             return
 
         try:
-            # Check for Windows Python 3.13 compatibility issue
-            import sys
-            if sys.platform == "win32" and sys.version_info >= (3, 13):
-                logger.warning("browser_pool_disabled_windows_py313", 
-                             reason="Windows Python 3.13 subprocess compatibility issue")
-                self._initialized = False
-                return
-            
             self._playwright = await async_playwright().start()
             self._browser = await self._playwright.chromium.launch(
                 headless=self._settings.browser_headless,
@@ -68,7 +60,8 @@ class BrowserPool:
             self._initialized = True
             logger.info("browser_pool_initialized", pool_size=self._settings.browser_pool_size)
         except Exception as e:
-            logger.warning("browser_pool_init_failed", error=str(e))
+            err_msg = str(e) or f"{type(e).__name__}"
+            logger.warning("browser_pool_init_failed", error=err_msg)
             # Don't raise exception, allow app to run without browser
             self._initialized = False
 
@@ -144,6 +137,10 @@ async def init_browser_pool() -> None:
     global _browser_pool
     _browser_pool = BrowserPool()
     await _browser_pool.initialize()
+    # When init fails or is skipped (e.g. Windows Python 3.13), pool is unusable.
+    # Set to None so get_browser_pool() raises and can_extract() returns False.
+    if not _browser_pool._initialized:
+        _browser_pool = None
 
 
 async def close_browser_pool() -> None:

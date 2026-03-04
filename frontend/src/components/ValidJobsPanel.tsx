@@ -17,6 +17,11 @@ type Props = {
   onBatchDelete?: (items: SubmittedUrlItem[]) => void;
   onMarkApplied: (items: SubmittedUrlItem[], userInitial: string) => void;
   onMarkUnapplied: (items: SubmittedUrlItem[]) => void;
+  onShowScrapedContent?: (item: SubmittedUrlItem) => void;
+  onShowJobMatch?: (item: SubmittedUrlItem) => void;
+  onTriggerJobMatch?: (item: SubmittedUrlItem) => void;
+  onJobUrlClick?: (item: SubmittedUrlItem) => void;
+  onRescrape?: (item: SubmittedUrlItem) => void;
   userInitial?: string;
 };
 
@@ -35,10 +40,15 @@ export function ValidJobsPanel({
   onBatchDelete,
   onMarkApplied,
   onMarkUnapplied,
+  onShowScrapedContent,
+  onShowJobMatch,
+  onTriggerJobMatch,
+  onJobUrlClick,
+  onRescrape,
   userInitial,
 }: Props) {
   return (
-    <div className="flex min-h-screen flex-col border-b border-blue-200/30 px-6 py-8 md:border-b-0 md:border-r md:bg-white">
+    <div className="flex min-h-screen min-w-0 flex-col overflow-hidden border-b border-blue-200/30 px-6 py-8 md:border-b-0 md:border-r md:bg-white">
       <div className="mb-8">
         <div className="flex items-center gap-2">
           <CheckCircle className="h-6 w-6 text-blue-600" />
@@ -59,6 +69,11 @@ export function ValidJobsPanel({
         onBatchDelete={onBatchDelete}
         onMarkApplied={onMarkApplied}
         onMarkUnapplied={onMarkUnapplied}
+        onShowScrapedContent={onShowScrapedContent}
+        onShowJobMatch={onShowJobMatch}
+        onTriggerJobMatch={onTriggerJobMatch}
+        onJobUrlClick={onJobUrlClick}
+        onRescrape={onRescrape}
         userInitial={userInitial}
         MenuComponent={null}
       />

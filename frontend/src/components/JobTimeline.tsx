@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { ChevronDown, Calendar, Pencil, Flag, Copy, Trash2 } from 'lucide-react';
+import { ChevronDown, Calendar, Pencil, Flag, Copy, Trash2, RotateCw, Eye } from 'lucide-react';
 import type { SubmittedUrlItem } from '../types/ui';
 
 type Props = {
@@ -14,6 +14,11 @@ type Props = {
   onBatchDelete?: (items: SubmittedUrlItem[]) => void;
   onMarkApplied: (items: SubmittedUrlItem[], userInitial: string) => void;
   onMarkUnapplied: (items: SubmittedUrlItem[]) => void;
+  onShowScrapedContent?: (item: SubmittedUrlItem) => void;
+  onShowJobMatch?: (item: SubmittedUrlItem) => void;
+  onTriggerJobMatch?: (item: SubmittedUrlItem) => void;
+  onJobUrlClick?: (item: SubmittedUrlItem) => void;
+  onRescrape?: (item: SubmittedUrlItem) => void;
   userInitial?: string;
   MenuComponent: React.ReactNode;
   children?: React.ReactNode;
@@ -31,6 +36,11 @@ export function JobTimeline({
   onBatchDelete,
   onMarkApplied,
   onMarkUnapplied,
+  onShowScrapedContent,
+  onShowJobMatch,
+  onTriggerJobMatch,
+  onJobUrlClick,
+  onRescrape,
   userInitial,
   MenuComponent,
   children,
@@ -346,8 +356,9 @@ export function JobTimeline({
             return platformA.localeCompare(platformB);
           }
           case 'matchRate': {
-            // TODO: Implement match rate sorting when data is available
-            return 0;
+            const scoreA = a.match_overall_score ?? -1;
+            const scoreB = b.match_overall_score ?? -1;
+            return scoreB - scoreA; // Descending: higher scores first
           }
           default:
             return 0;
@@ -599,32 +610,134 @@ export function JobTimeline({
                               rel="noreferrer"
                               className="min-w-0 flex-1 cursor-pointer"
                               title={item.url}
-                              onClick={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                e.preventDefault();
+                                onJobUrlClick?.(item);
+                                window.open(item.url, '_blank', 'noreferrer');
+                              }}
                             >
                               <div className="truncate text-sm font-medium text-slate-700 hover:text-blue-600 hover:underline">{item.url}</div>
                             </a>
                             {item.table === 'valid' && (() => {
                               const status = item.extraction_status;
+                              const seenCount = item.click_count ?? 0;
+                              const seenBadge = (
+                                <span className="flex items-center gap-0.5 shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600" title={`Clicked ${seenCount} time${seenCount !== 1 ? 's' : ''}`}>
+                                  <Eye className="h-3.5 w-3" />
+                                  <span>{seenCount}</span>
+                                </span>
+                              );
                               if (status === 'pending') {
-                                return <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600" title="Queued">Pending</span>;
+                                return (
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {seenBadge}
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600" title="Queued">Pending</span>
+                                  </div>
+                                );
                               }
                               if (status === 'processing') {
-                                return <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700" title="Scraping in progress">Processing</span>;
+                                return (
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {seenBadge}
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700" title="Scraping in progress">Processing</span>
+                                  </div>
+                                );
                               }
                               if (status === 'completed' || item.scraped_at_ms != null) {
-                                return <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-700" title="Content scraped">Scraped</span>;
+                                const hasExtraction = !!item.extraction_id;
+                                const badgeClass = `shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-700 ${hasExtraction ? 'cursor-pointer hover:bg-emerald-200' : ''}`;
+                                const matchScore = item.match_overall_score;
+                                const matchProcessing = item.match_status === 'processing';
+                                const matchLabel = matchProcessing
+                                  ? 'Processing'
+                                  : matchScore != null
+                                    ? String(matchScore)
+                                    : '—';
+                                const matchBadgeClass = matchProcessing
+                                  ? 'shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700'
+                                  : 'shrink-0 rounded bg-blue-100 px-1.5 py-0.5 text-xs font-medium text-blue-700 cursor-pointer hover:bg-blue-200';
+                                const handleMatchClick = () => {
+                                  if (matchScore != null) {
+                                    onShowJobMatch?.(item);
+                                  } else {
+                                    onTriggerJobMatch?.(item);
+                                  }
+                                };
+                                return (
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {hasExtraction && onShowScrapedContent ? (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          onShowScrapedContent(item);
+                                        }}
+                                        className={badgeClass}
+                                        title="Click to view scraped content"
+                                      >
+                                        Scraped
+                                      </button>
+                                    ) : (
+                                      <span className={badgeClass} title="Content scraped">
+                                        Scraped
+                                      </span>
+                                    )}
+                                    {seenBadge}
+                                    {(onShowJobMatch || onTriggerJobMatch) && hasExtraction && (
+                                      matchProcessing ? (
+                                        <span
+                                          className={matchBadgeClass}
+                                          title="AI analyzing job match"
+                                        >
+                                          {matchLabel}
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            handleMatchClick();
+                                          }}
+                                          className={matchBadgeClass}
+                                          title={
+                                            matchScore != null
+                                              ? `Match score: ${matchScore}. Click to view details`
+                                              : 'Click to analyze job match'
+                                          }
+                                        >
+                                          {matchLabel}
+                                        </button>
+                                      )
+                                    )}
+                                  </div>
+                                );
                               }
                               if (status === 'failed') {
-                                const err = item.extraction_error ?? 'Scraping failed';
                                 return (
-                                  <span className="shrink-0 flex flex-col items-end gap-0.5 max-w-[200px]">
-                                    <span className="rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700">
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {seenBadge}
+                                    <span className="rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700" title="Scraping failed">
                                       Failed
                                     </span>
-                                    <span className="text-[10px] text-red-600 truncate w-full text-right" title={err}>
-                                      {err}
-                                    </span>
-                                  </span>
+                                    {onRescrape && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          onRescrape(item);
+                                        }}
+                                        className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 hover:bg-amber-200 transition"
+                                        title="Re-scrape this job"
+                                      >
+                                        <RotateCw className="h-3 w-3 inline-block mr-0.5" />
+                                        Rescrape
+                                      </button>
+                                    )}
+                                  </div>
                                 );
                               }
                               return null;
@@ -690,6 +803,21 @@ export function JobTimeline({
                                 Report Duplicate
                               </span>
                             </button>
+                            {onRescrape && item.extraction_status === 'failed' && (
+                              <button
+                                type="button"
+                                className="block w-full border-b border-slate-100 px-3 py-2 text-left text-sm text-amber-700 hover:bg-amber-50"
+                                onClick={() => {
+                                  closeMenu();
+                                  onRescrape(item);
+                                }}
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <RotateCw className="h-4 w-4" />
+                                  Rescrape
+                                </span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="block w-full px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50"

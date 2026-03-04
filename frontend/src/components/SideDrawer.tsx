@@ -1,12 +1,13 @@
 import type { FC } from 'react';
-import { X, Home, List } from 'lucide-react';
+import { X, Home, User } from 'lucide-react';
 
 type Props = {
   open: boolean;
   onClose: () => void;
+  onMyProfile: () => void;
 };
 
-export const SideDrawer: FC<Props> = ({ open, onClose }) => {
+export const SideDrawer: FC<Props> = ({ open, onClose, onMyProfile }) => {
   return (
     <aside
       className={`flex-shrink-0 overflow-hidden transition-all duration-200 ease-in-out bg-white border-r border-slate-100 shadow-sm ${
@@ -29,24 +30,22 @@ export const SideDrawer: FC<Props> = ({ open, onClose }) => {
           </button>
         </div>
 
-        <nav className="p-3">
+        <nav className="p-3 flex-1 overflow-auto">
           <ul className="flex flex-col gap-1">
             <li>
-              <a className="flex items-center gap-3 rounded-md px-2 py-2 text-sm text-slate-700 hover:bg-slate-50" href="#">
-                <List className="h-4 w-4 text-slate-500" />
-                To do jobs
-              </a>
-            </li>
-            <li>
-              <a className="flex items-center gap-3 rounded-md px-2 py-2 text-sm text-slate-700 hover:bg-slate-50" href="#">
-                <List className="h-4 w-4 text-slate-500" />
-                Duplicates
-              </a>
+              <button
+                type="button"
+                onClick={() => { onMyProfile(); onClose(); }}
+                className="flex w-full items-center gap-3 rounded-md px-2 py-2 text-sm text-slate-700 hover:bg-slate-50 text-left"
+              >
+                <User className="h-4 w-4 text-slate-500 flex-shrink-0" />
+                My profile
+              </button>
             </li>
           </ul>
         </nav>
 
-        <div className="mt-auto p-3 text-xs text-slate-500">
+        <div className="p-3 text-xs text-slate-500 border-t border-slate-100">
           <div>v1.0</div>
         </div>
       </div>

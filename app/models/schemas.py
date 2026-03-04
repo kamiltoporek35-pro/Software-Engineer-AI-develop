@@ -108,11 +108,25 @@ class ValidJobResponse(BaseModel):
     industry: str | None
     similarity_hash: str | None
     scraped_at: datetime | None = None
+    extraction_id: str | None = None
     extraction_status: str | None = None
-    extraction_error: str | None = None
+    match_overall_score: int | None = None
+    match_status: str | None = None
+    click_count: int = 0
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+
+class JobMatchResponse(BaseModel):
+    valid_job_id: str
+    overall_score: int
+    dimension_scores: dict
+    summary: str
+    strengths: list[str]
+    gaps: list[str]
+    recommendation: str
+    created_at: datetime | None = None
 
 
 class InvalidJobResponse(BaseModel):

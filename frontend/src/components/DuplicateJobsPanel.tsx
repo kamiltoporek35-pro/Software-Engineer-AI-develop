@@ -26,8 +26,8 @@ export function DuplicateJobsPanel({
   children,
 }: Props) {
   return (
-    <div className="flex min-h-screen flex-col px-6 py-8 md:bg-gradient-to-b md:from-purple-50/50 md:to-white">
-      <div className="mb-8">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-6 py-8 md:bg-gradient-to-b md:from-purple-50/50 md:to-white">
+      <div className="mb-4">
         <div className="flex items-center gap-2">
           <AlertCircle className="h-6 w-6 text-orange-600" />
           <h2 className="text-2xl font-bold text-slate-900">Duplicates found</h2>
@@ -35,7 +35,11 @@ export function DuplicateJobsPanel({
         <p className="mt-1 text-sm text-slate-500">Review and resolve duplicate job postings</p>
       </div>
 
-      <div className="flex-1">
+      <div className="mb-4 shrink-0 min-w-0">
+        {children}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="rounded-lg border border-orange-200/50 bg-gradient-to-b from-white to-orange-50/30">
           {loadingLists ? (
             <div className="p-4 text-sm text-slate-500">Loading...</div>
@@ -120,10 +124,6 @@ export function DuplicateJobsPanel({
             </ul>
           )}
         </div>
-      </div>
-
-      <div className="shrink-0 mt-4">
-        {children}
       </div>
     </div>
   );

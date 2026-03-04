@@ -20,10 +20,10 @@ export function SubmitForm({
   submitError,
 }: Props) {
   return (
-    <div className="mt-6 rounded-lg border border-blue-200/50 bg-gradient-to-br from-white to-blue-50/30 p-5 shadow-sm">
-      <form onSubmit={onSubmit}>
-        <div className="flex flex-col gap-0 sm:flex-row sm:items-stretch">
-          <div className="relative flex-1">
+    <div className="min-w-0 rounded-lg border border-blue-200/50 bg-gradient-to-br from-white to-blue-50/30 p-5 shadow-sm">
+      <form onSubmit={onSubmit} className="min-w-0">
+        <div className="flex min-w-0 flex-col gap-0 sm:flex-row sm:items-stretch">
+          <div className="relative min-w-0 flex-1">
             <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-slate-400">
               <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2">
                 <path
@@ -43,7 +43,7 @@ export function SubmitForm({
               id="url"
               value={url}
               onChange={(e) => onUrlChange(e.target.value)}
-              className="block w-full border border-blue-300 bg-white py-2.5 pl-12 pr-3 text-sm text-slate-900 placeholder:text-slate-500 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-200 rounded-l-lg sm:rounded-l-lg sm:rounded-r-none"
+              className="block min-w-0 w-full border border-blue-300 bg-white py-2.5 pl-12 pr-3 text-sm text-slate-900 placeholder:text-slate-500 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-200 rounded-l-lg sm:rounded-l-lg sm:rounded-r-none"
               placeholder="https://boards.greenhouse.io/..."
               required
               autoComplete="off"
@@ -54,14 +54,14 @@ export function SubmitForm({
           <button
             type="submit"
             disabled={loading}
-            className="group relative inline-flex w-full items-center justify-center gap-2 bg-gradient-to-r from-blue-500 to-purple-500 px-6 py-2.5 text-sm font-semibold text-white shadow-md transition hover:from-blue-600 hover:to-purple-600 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-70 rounded-r-lg sm:rounded-r-lg sm:rounded-l-none sm:w-auto"
+            className="group relative inline-flex w-full sm:w-[8.5rem] sm:min-w-[8.5rem] sm:max-w-[8.5rem] shrink-0 items-center justify-center gap-2 bg-gradient-to-r from-blue-500 to-purple-500 px-6 py-2.5 text-sm font-semibold text-white shadow-md transition hover:from-blue-600 hover:to-purple-600 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-70 rounded-r-lg sm:rounded-r-lg sm:rounded-l-none"
           >
-            {loading && (
-              <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none">
+            {loading ? (
+              <svg className="h-4 w-4 shrink-0 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden>
                 <circle className="opacity-30" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                 <path className="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
               </svg>
-            )}
+            ) : null}
             <span>{loading ? 'Submitting…' : 'Submit'}</span>
           </button>
         </div>

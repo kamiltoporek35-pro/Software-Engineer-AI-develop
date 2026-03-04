@@ -46,5 +46,10 @@ class AuthResponse(BaseModel):
 class UserResponse(BaseModel):
     id: str
     email: str
+    name: str | None = None
     is_active: bool
     created_at: datetime
+
+
+class ProfileUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=100)

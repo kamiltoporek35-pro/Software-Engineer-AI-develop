@@ -2,23 +2,27 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { SubmissionResponse } from './types';
 import { apiClient } from './api/client';
-import { ModalState, SubmittedUrlItem } from './types/ui';
+import { ModalState, SubmittedUrlItem, ExtractionStatusLabel } from './types/ui';
 import { Login } from './components/Login';
 import { Signup } from './components/Signup';
 import { JobActionModal } from './components/JobActionModal';
+import { DetailContentPanel } from './components/DetailContentPanel';
 import { ValidJobsPanel } from './components/ValidJobsPanel';
 import { DuplicateJobsPanel } from './components/DuplicateJobsPanel';
 import { SubmitForm } from './components/SubmitForm';
+import { ProfilesManagementPage } from './components/ProfilesManagementPage';
 import SideDrawer from './components/SideDrawer';
 import Header from './components/Header';
 
 type AuthPage = 'login' | 'signup';
+type MainView = 'dashboard' | 'profiles';
 
 function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
-  const [user, setUser] = useState<{ email?: string; name?: string } | null>(null);
+  const [user, setUser] = useState<{ id?: string; email?: string; name?: string | null; is_active?: boolean; created_at?: string } | null>(null);
   const [authPage, setAuthPage] = useState<AuthPage>('login');
+  const [mainView, setMainView] = useState<MainView>('dashboard');
 
   const [loading, setLoading] = useState(false);
   const [loadingLists, setLoadingLists] = useState(false);
@@ -36,8 +40,12 @@ function App() {
 
   const [compareValidJobId, setCompareValidJobId] = useState<string | null>(null);
   const [pendingScrollValidJobId, setPendingScrollValidJobId] = useState<string | null>(null);
+  const [detailMode, setDetailMode] = useState<'scraped' | 'jobmatch' | null>(null);
+  const [scrapedContentExtractionId, setScrapedContentExtractionId] = useState<string | null>(null);
+  const [jobMatchValidJobId, setJobMatchValidJobId] = useState<string | null>(null);
 
   const validRowRefs = useRef<Record<string, HTMLLIElement | null>>({});
+  const isInitialListsLoad = useRef(true);
 
   const [uniqueUrls, setUniqueUrls] = useState<SubmittedUrlItem[]>([]);
   const [duplicateUrls, setDuplicateUrls] = useState<SubmittedUrlItem[]>([]);
@@ -182,10 +190,11 @@ function App() {
     }
   };
 
-  const refreshLists = async () => {
+  const refreshLists = async (showLoading = true) => {
     if (!isAuthenticated) return;
+    const shouldShowLoading = showLoading && isInitialListsLoad.current;
     try {
-      setLoadingLists(true);
+      if (shouldShowLoading) setLoadingLists(true);
 
       const [validRes, invalidRes] = await Promise.all([
         apiClient.get(`/jobs/valid?limit=2000`),
@@ -197,8 +206,11 @@ function App() {
         source_url: string;
         created_at: string;
         scraped_at: string | null;
+        extraction_id: string | null;
         extraction_status: string | null;
-        extraction_error: string | null;
+        match_overall_score: number | null;
+        match_status: string | null;
+        click_count?: number;
       }>;
       const invalid = invalidRes.data as Array<{
         id: string;
@@ -219,8 +231,11 @@ function App() {
             duplicate_job_id: null,
             created_at_ms: Date.parse(j.created_at),
             scraped_at_ms: Number.isNaN(scrapedMs) ? undefined : scrapedMs,
-            extraction_status: j.extraction_status ?? undefined,
-            extraction_error: j.extraction_error ?? undefined,
+            extraction_id: j.extraction_id ?? undefined,
+            extraction_status: (j.extraction_status as ExtractionStatusLabel | null) ?? undefined,
+            match_overall_score: j.match_overall_score ?? undefined,
+            match_status: j.match_status ?? undefined,
+            click_count: j.click_count ?? 0,
             table: 'valid' as const,
           };
         }),
@@ -237,10 +252,11 @@ function App() {
           table: 'invalid' as const,
         })),
       );
+      isInitialListsLoad.current = false;
     } catch (e) {
       return;
     } finally {
-      setLoadingLists(false);
+      if (shouldShowLoading) setLoadingLists(false);
     }
   };
 
@@ -252,10 +268,11 @@ function App() {
 
   useEffect(() => {
     if (!isAuthenticated || !uniqueUrls.length) return;
-    const hasInProgress = uniqueUrls.some(
+    const hasExtractionInProgress = uniqueUrls.some(
       (u) => u.extraction_status === 'pending' || u.extraction_status === 'processing'
     );
-    if (!hasInProgress) return;
+    const hasMatchInProgress = uniqueUrls.some((u) => u.match_status === 'processing');
+    if (!hasExtractionInProgress && !hasMatchInProgress) return;
     const interval = setInterval(() => void refreshLists(), 5000);
     return () => clearInterval(interval);
   }, [isAuthenticated, uniqueUrls, uniqueUrls.length]);
@@ -287,11 +304,25 @@ function App() {
               ? 'This job link already exists in Check Required list.'
               : (response.message || 'Duplicate job detected.'),
           );
+          if (response.job_id && !existedInInvalidList) {
+            setDuplicateUrls((prev) => [
+              {
+                id: response.job_id!,
+                url: submittedUrl,
+                message: response.message || 'Duplicate job detected',
+                job_id: response.job_id,
+                duplicate_job_id: response.duplicate_job_id,
+                created_at_ms: Date.now(),
+                table: 'invalid' as const,
+              },
+              ...prev,
+            ]);
+          }
         } else {
           setSubmitNoticeKind('success');
           setSubmitNotice(response.message || 'Job submitted successfully.');
         }
-        await refreshLists();
+        await refreshLists(false);
       } else {
         setSubmitError(response.message || 'Error submitting job');
         setSubmitNotice('');
@@ -349,6 +380,15 @@ function App() {
     setUniqueUrls(updatedUrls);
   };
 
+  const handleRescrape = async (item: SubmittedUrlItem) => {
+    try {
+      await apiClient.post(`/jobs/valid/${item.id}/rescrape`, { url: item.url });
+      await refreshLists();
+    } catch (error: any) {
+      setSubmitError(error.response?.data?.detail || 'Failed to rescrape job');
+    }
+  };
+
   // Handle batch delete of jobs
   const handleBatchDelete = async (itemsToDelete: SubmittedUrlItem[]) => {
     console.log('handleBatchDelete - Deleting items:', itemsToDelete);
@@ -400,7 +440,13 @@ function App() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50 text-slate-900">
-      <Header onToggleDrawer={() => setDrawerOpen((s) => !s)} onLogout={handleLogout} userEmail={user?.email} />
+      <Header
+        onToggleDrawer={() => setDrawerOpen((s) => !s)}
+        onLogout={handleLogout}
+        onMyProfile={() => setMainView('profiles')}
+        userEmail={user?.email}
+        userName={user?.name ?? undefined}
+      />
       <JobActionModal
         modal={modal}
         modalUrl={modalUrl}
@@ -415,11 +461,18 @@ function App() {
         onConfirm={confirmModal}
       />
 
+      {mainView === 'profiles' ? (
+        <ProfilesManagementPage onBack={() => setMainView('dashboard')} />
+      ) : (
       <div className="flex min-h-screen">
-        <SideDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
+        <SideDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          onMyProfile={() => setMainView('profiles')}
+        />
 
-        <div className="flex-1">
-          <div className="grid min-h-screen grid-cols-1 md:grid-cols-2">
+        <div className="flex-1 min-w-0 overflow-hidden">
+          <div className="grid min-h-screen grid-cols-1 md:grid-cols-2 min-w-0">
         <ValidJobsPanel
           loadingLists={loadingLists}
           items={uniqueUrls}
@@ -445,20 +498,77 @@ function App() {
           onBatchDelete={handleBatchDelete}
           onMarkApplied={handleMarkApplied}
           onMarkUnapplied={handleMarkUnapplied}
+          onShowScrapedContent={(item) => {
+            if (item.extraction_id) {
+              setDetailMode('scraped');
+              setScrapedContentExtractionId(item.extraction_id);
+              setJobMatchValidJobId(null);
+            }
+          }}
+          onShowJobMatch={(item) => {
+            if (item.match_overall_score != null) {
+              setDetailMode('jobmatch');
+              setJobMatchValidJobId(item.id);
+              setScrapedContentExtractionId(null);
+            }
+          }}
+          onTriggerJobMatch={async (item) => {
+            try {
+              await apiClient.post(`/jobs/valid/${item.id}/match`);
+              void refreshLists();
+            } catch {
+              // Error toast could be added
+            }
+          }}
+          onJobUrlClick={async (item) => {
+            if (item.table !== 'valid') return;
+            const jobId = item.id;
+            const prevCount = item.click_count ?? 0;
+            setUniqueUrls((prev) =>
+              prev.map((u) => (u.id === jobId ? { ...u, click_count: prevCount + 1 } : u)),
+            );
+            try {
+              const res = await apiClient.post<{ click_count: number }>(`/jobs/valid/${jobId}/click`);
+              const serverCount = res.data?.click_count ?? prevCount + 1;
+              setUniqueUrls((prev) =>
+                prev.map((u) => (u.id === jobId ? { ...u, click_count: serverCount } : u)),
+              );
+            } catch {
+              // Keep optimistic count on failure
+            }
+          }}
+          onRescrape={handleRescrape}
           userInitial={getUserInitial()}
         />
 
-        <DuplicateJobsPanel
-          loadingLists={loadingLists}
-          items={duplicateUrls}
-          openMenuId={openMenu?.table === 'invalid' ? openMenu.id : null}
-          onToggleMenu={(id) => {
-            setOpenMenu((prev) =>
-              prev?.table === 'invalid' && prev.id === id ? null : { table: 'invalid', id },
-            );
-          }}
-          onCloseMenu={() => setOpenMenu(null)}
-          onCompare={(item) => {
+        <div className="flex min-h-screen min-w-0 flex-col overflow-hidden md:bg-gradient-to-b md:from-purple-50/50 md:to-white">
+          {detailMode ? (
+            <div className="flex min-h-0 flex-1 flex-col px-6 py-4">
+              <DetailContentPanel
+                mode={detailMode}
+                extractionId={scrapedContentExtractionId}
+                validJobId={jobMatchValidJobId}
+                onClose={() => {
+                  setDetailMode(null);
+                  setScrapedContentExtractionId(null);
+                  setJobMatchValidJobId(null);
+                }}
+                onMatchStored={() => void refreshLists()}
+              />
+            </div>
+          ) : (
+            <div className="animate-panel-fade-in flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <DuplicateJobsPanel
+              loadingLists={loadingLists}
+              items={duplicateUrls}
+              openMenuId={openMenu?.table === 'invalid' ? openMenu.id : null}
+              onToggleMenu={(id) => {
+                setOpenMenu((prev) =>
+                  prev?.table === 'invalid' && prev.id === id ? null : { table: 'invalid', id },
+                );
+              }}
+              onCloseMenu={() => setOpenMenu(null)}
+              onCompare={(item) => {
             const targetId = item.duplicate_job_id;
             if (!targetId) {
               setSubmitError('Cannot compare: missing duplicate_job_id');
@@ -525,9 +635,13 @@ function App() {
             submitError={submitError}
           />
         </DuplicateJobsPanel>
+            </div>
+          )}
+        </div>
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }

@@ -1,11 +1,16 @@
-import logging
+from datetime import datetime
 from app.models.schemas import ExtractionMethod, ExtractionStatus, JobDescriptionSchema
+from app.utils.text_sanitizer import sanitize_for_postgres_text
 from app.storage.database import get_session
 from app.storage.repository import JobExtractionRepository, ValidJobRepository
+from app.services.duplication_checker import DuplicationChecker
+from sqlalchemy import select
+from app.models.database import ValidJob, InvalidJob
 from app.services.http_client import HTTPService
 from app.services.ai_parser import get_ai_parser
 from app.services.validator import validate_job_data
 from app.extractors.api_detector import APIDetectorExtractor
+from app.extractors.ashby_api_extractor import AshbyApiExtractor
 from app.extractors.html_extractor import HTMLExtractor
 from app.extractors.browser_extractor import BrowserExtractor
 from app.core.logging import get_logger
@@ -15,6 +20,7 @@ logger = get_logger(__name__)
 class ExtractionService:
     def __init__(self):
         self.http_service = HTTPService()
+        self.ashby_api_extractor = AshbyApiExtractor(self.http_service)
         self.api_extractor = APIDetectorExtractor()
         self.html_extractor = HTMLExtractor()
         self.browser_extractor = BrowserExtractor()
@@ -33,10 +39,35 @@ class ExtractionService:
 
         last_error: str | None = None
         try:
-            # 1. Fetch content
+            # 1. Try Ashby public API first (no HTML fetch - direct API call)
+            if await self.ashby_api_extractor.can_extract(url):
+                logger.info("ashby_api_attempt", job_id=job_id, url=url)
+                result = await self.ashby_api_extractor.extract(url)
+                logger.info(
+                    "ashby_api_result",
+                    job_id=job_id,
+                    success=result.success,
+                    has_data=result.structured_data is not None,
+                    confidence=result.confidence,
+                    error=result.error,
+                )
+                if result.success and result.structured_data:
+                    raw_content = result.raw_content or ""
+                    return await self._finalize_extraction(
+                        job_id,
+                        result.structured_data,
+                        result.method,
+                        result.confidence,
+                        raw_content,
+                    )
+                if result.error:
+                    last_error = result.error
+                    logger.warning("ashby_api_extract_failed", job_id=job_id, url=url, error=result.error)
+
+            # 2. Fetch HTML for other extractors
             html_content, status_code, headers = await self.http_service.fetch(url)
 
-            # 2. Try API/JSON-LD Extraction
+            # 3. Try JSON-LD Extraction (schema.org JobPosting in <script type="application/ld+json">)
             if await self.api_extractor.can_extract(url, html_content):
                 result = await self.api_extractor.extract(url, html_content)
                 if result.success and result.structured_data:
@@ -50,7 +81,7 @@ class ExtractionService:
                 if result.error:
                     last_error = result.error
 
-            # 3. Try HTML Extraction
+            # 4. Try HTML Extraction (readability + lxml)
             result = await self.html_extractor.extract(url, html_content)
             if result.success and result.structured_data:
                 ai_parser = get_ai_parser()
@@ -70,26 +101,33 @@ class ExtractionService:
             elif result.error:
                 last_error = result.error
 
-            # 4. Try Browser Extraction (if enabled/available)
-            browser_result = await self.browser_extractor.extract(url)
-            if browser_result.success and browser_result.raw_content:
-                ai_parser = get_ai_parser()
-                job_data, confidence = await ai_parser.parse(browser_result.raw_content)
-                validation = validate_job_data(job_data, confidence)
-                if validation.is_valid:
-                    return await self._save_result(
+            # 5. Try Browser Extraction (only if Playwright available)
+            if await self.browser_extractor.can_extract(url):
+                browser_result = await self.browser_extractor.extract(url)
+                if browser_result.success and browser_result.raw_content:
+                    ai_parser = get_ai_parser()
+                    job_data, confidence = await ai_parser.parse(browser_result.raw_content)
+                    validation = validate_job_data(job_data, confidence)
+                    if validation.is_valid:
+                        return await self._save_result(
+                            job_id,
+                            job_data,
+                            ExtractionMethod.BROWSER_RENDER,
+                            validation.adjusted_confidence,
+                            browser_result.raw_content
+                        )
+                    return await self._save_failed(
                         job_id,
-                        job_data,
-                        ExtractionMethod.BROWSER_RENDER,
-                        validation.adjusted_confidence,
-                        browser_result.raw_content
+                        f"Validation failed: {', '.join(validation.errors)}"
                     )
-                return await self._save_failed(
-                    job_id,
-                    f"Validation failed: {', '.join(validation.errors)}"
+                if browser_result.error:
+                    last_error = browser_result.error
+            else:
+                logger.info(
+                    "browser_skipped",
+                    url=url,
+                    reason="Playwright browsers not installed - run 'playwright install'",
                 )
-            if browser_result.error:
-                last_error = browser_result.error
 
             final_message = "All extraction methods failed"
             if last_error:
@@ -109,6 +147,19 @@ class ExtractionService:
         if not job_data.location and structured_data.get("location"):
             job_data.location = structured_data["location"]
 
+    def _parse_posted_date(self, value) -> datetime | None:
+        """Best-effort parse of a date string into a datetime object."""
+        if isinstance(value, datetime):
+            return value
+        if not value or not isinstance(value, str):
+            return None
+        for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(value, fmt)
+            except (ValueError, TypeError):
+                continue
+        return None
+
     async def _finalize_extraction(
         self,
         job_id: str,
@@ -117,10 +168,15 @@ class ExtractionService:
         confidence: float,
         raw_html: str,
     ) -> dict:
-        ai_parser = get_ai_parser()
+        logger.info(
+            "finalize_extraction_started",
+            job_id=job_id,
+            method=method.value,
+            has_title=bool(structured_data.get("title")),
+            has_description="description" in structured_data,
+        )
 
         if "description" in structured_data and structured_data.get("title"):
-            # If we have enough data, construct schema directly
             job_data = JobDescriptionSchema(
                 title=structured_data.get("title", ""),
                 company=structured_data.get("company"),
@@ -131,14 +187,14 @@ class ExtractionService:
                 responsibilities=structured_data.get("responsibilities", []),
                 requirements=structured_data.get("requirements", []),
                 benefits=structured_data.get("benefits", []),
-                posted_date=None,
+                posted_date=self._parse_posted_date(structured_data.get("posted_date")),
                 remote_policy=structured_data.get("remote_policy"),
                 experience_level=structured_data.get("experience_level"),
                 industry=structured_data.get("industry"),
                 raw_metadata=structured_data.get("raw_metadata", {}),
             )
         else:
-            # Otherwise use AI to parse the structured data structure itself
+            ai_parser = get_ai_parser()
             job_data, confidence = await ai_parser.parse(str(structured_data))
 
         validation = validate_job_data(job_data, confidence)
@@ -146,6 +202,12 @@ class ExtractionService:
         if validation.is_valid:
             return await self._save_result(job_id, job_data, method, validation.adjusted_confidence, raw_html)
         else:
+            logger.warning(
+                "finalize_extraction_validation_failed",
+                job_id=job_id,
+                errors=validation.errors,
+                warnings=validation.warnings,
+            )
             return await self._save_failed(job_id, f"Validation failed: {', '.join(validation.errors)}")
 
     async def _save_result(
@@ -156,6 +218,7 @@ class ExtractionService:
         confidence: float,
         raw_html: str,
     ) -> dict:
+        raw_html = sanitize_for_postgres_text(raw_html)
         async with get_session() as session:
             repository = JobExtractionRepository(session)
             await repository.update_extraction_result(
@@ -166,7 +229,55 @@ class ExtractionService:
                 raw_html,
             )
             valid_repo = ValidJobRepository(session)
+            valid_job = await valid_repo.get_by_extraction_id(job_id)
             await valid_repo.mark_scraped_by_extraction_id(job_id)
+            await session.flush()
+
+            if valid_job:
+                dup_checker = DuplicationChecker(session)
+                is_dup, dup_info = await dup_checker.comprehensive_duplicate_check(
+                    url=valid_job.source_url,
+                    title=job_data.title or "",
+                    company=job_data.company or "",
+                    description=job_data.description or "",
+                    exclude_valid_job_id=valid_job.id,
+                )
+                if is_dup and dup_info and dup_info.get("job_id") != valid_job.id:
+                    canonical_id = dup_info["job_id"]
+                    existing_invalid = (await session.execute(
+                        select(InvalidJob).where(InvalidJob.normalized_url == valid_job.normalized_url)
+                    )).scalar_one_or_none()
+                    if not existing_invalid:
+                        invalid_job = InvalidJob(
+                        source_url=valid_job.source_url,
+                        normalized_url=valid_job.normalized_url,
+                        domain=valid_job.domain,
+                        title=job_data.title,
+                        company=job_data.company or valid_job.company,
+                        location=job_data.location or valid_job.location,
+                        description=job_data.description,
+                        posted_date=job_data.posted_date or valid_job.posted_date,
+                        experience_level=job_data.experience_level or valid_job.experience_level,
+                        industry=job_data.industry or valid_job.industry,
+                        duplicate_of_job_id=canonical_id,
+                        duplication_reason=dup_info.get("duplication_reason", "Duplicate detected after scraping"),
+                        similarity_score=dup_info.get("similarity_score"),
+                        similarity_hash=dup_checker.generate_content_hash(
+                            job_data.title or "", job_data.company or "", job_data.description or ""
+                        ),
+                        raw_metadata=valid_job.raw_metadata or {},
+                        is_active=True,
+                    )
+                        session.add(invalid_job)
+                    valid_job.is_active = False
+                    valid_job.updated_at = datetime.utcnow()
+                    logger.info(
+                        "post_extraction_duplicate_detected",
+                        valid_job_id=valid_job.id,
+                        duplicate_of=canonical_id,
+                        reason=dup_info.get("duplication_reason"),
+                    )
+            await session.commit()
 
         logger.info(
             "extraction_completed",

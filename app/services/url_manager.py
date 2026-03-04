@@ -19,13 +19,33 @@ TRACKING_PARAMS = frozenset({
 
 JOB_BOARD_PATTERNS = {
     "greenhouse.io": re.compile(r"/jobs/(\d+)"),
-    "lever.co": re.compile(r"/([a-f0-9-]+)$"),
-    "workday.com": re.compile(r"/job/([^/]+)"),
-    "myworkdayjobs.com": re.compile(r"/job/([^/]+)"),
+    "jobs.greenhouse.io": re.compile(r"/jobs/(\d+)"),
+    "job-boards.greenhouse.io": re.compile(r"/jobs/(\d+)"),
+    "lever.co": re.compile(r"/([a-f0-9-]{8,})$"),
+    "jobs.lever.co": re.compile(r"/([a-f0-9-]{8,})$"),
+    "workday.com": re.compile(r"/job/([^/?]+)"),
+    "myworkdayjobs.com": re.compile(r"/job/([^/?]+)"),
     "jobvite.com": re.compile(r"/job/([^/]+)"),
     "icims.com": re.compile(r"/jobs/(\d+)"),
     "smartrecruiters.com": re.compile(r"/([^/]+/[^/]+)$"),
-    "ashbyhq.com": re.compile(r"/([a-f0-9-]{36})(?:/application)?$"),
+    "ashbyhq.com": re.compile(r"/(?:[a-z0-9_-]+/)?([a-f0-9-]{36})(?:/application)?$", re.IGNORECASE),
+    "jobs.ashbyhq.com": re.compile(r"/(?:[a-z0-9_-]+/)?([a-f0-9-]{36})(?:/application)?$", re.IGNORECASE),
+    "applytojob.com": re.compile(r"/([a-zA-Z0-9_-]+)$"),
+    "breezy.hr": re.compile(r"/position/([a-f0-9-]+)"),
+    "bamboohr.com": re.compile(r"/jobs/(\d+)"),
+    "recruitee.com": re.compile(r"/o/([^/]+)/jobs/([^/?]+)"),
+    "workable.com": re.compile(r"/jobs/([a-f0-9]+)"),
+}
+
+# Subdomains that map to the same job board root (for canonical key)
+JOB_BOARD_ROOT_DOMAINS = {
+    "jobs.ashbyhq.com": "ashbyhq.com",
+    "ashbyhq.com": "ashbyhq.com",
+    "jobs.greenhouse.io": "greenhouse.io",
+    "job-boards.greenhouse.io": "greenhouse.io",
+    "greenhouse.io": "greenhouse.io",
+    "jobs.lever.co": "lever.co",
+    "lever.co": "lever.co",
 }
 
 
@@ -63,6 +83,13 @@ class URLManager:
         if netloc.endswith("ashbyhq.com"):
             if re.search(r"/[a-z0-9_-]+/[a-f0-9-]{36}/application$", path, re.IGNORECASE):
                 path = re.sub(r"/application$", "", path, flags=re.IGNORECASE)
+
+        # Greenhouse canonicalization (jobs.greenhouse.io, job-boards.greenhouse.io):
+        # Canonical path is /<company>/jobs/<id>. Any extra path segments after the job ID are irrelevant.
+        if "greenhouse.io" in netloc:
+            gh_match = re.search(r"^(/.+?/jobs/\d+)", path)
+            if gh_match:
+                path = gh_match.group(1)
 
         query_params = parse_qs(parsed.query, keep_blank_values=False)
         filtered_params = {}
@@ -111,6 +138,30 @@ class URLManager:
                 match = pattern.search(parsed.path)
                 if match:
                     return board_domain, match.group(1)
+        return None, None
+
+    @staticmethod
+    def get_canonical_job_key(url: str) -> tuple[str | None, str | None]:
+        """
+        Extract a canonical (board_domain, job_id) for known job boards.
+        Returns (root_domain, job_id) or (None, None) if not identifiable.
+        Used for strong duplicate detection: same job_id on same board = duplicate.
+        """
+        parsed = urlparse(url.strip().lower())
+        netloc = parsed.netloc
+        if netloc.startswith("www."):
+            netloc = netloc[4:]
+        path = parsed.path or "/"
+
+        for board_domain, pattern in JOB_BOARD_PATTERNS.items():
+            if board_domain in netloc:
+                match = pattern.search(path)
+                if match:
+                    job_id = match.group(1).lower().strip()
+                    if len(match.groups()) == 2:
+                        job_id = f"{match.group(1)}/{match.group(2)}".lower()
+                    root = JOB_BOARD_ROOT_DOMAINS.get(board_domain) or board_domain
+                    return root, job_id
         return None, None
 
     @staticmethod

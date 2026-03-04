@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { LogOut, Menu } from 'lucide-react';
+import { LogOut, Menu, User } from 'lucide-react';
 
 type Props = {
   onToggleDrawer: () => void;
   onLogout: () => void;
+  onMyProfile?: () => void;
   userEmail?: string | null;
+  userName?: string | null;
 };
 
-function computeInitials(email?: string | null) {
+function computeInitials(name?: string | null, email?: string | null) {
+  if (name && name.trim()) {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + (parts[parts.length - 1][0] || '')).toUpperCase();
+  }
   if (!email) return 'U';
   const local = email.split('@')[0];
   const parts = local.split(/[^a-zA-Z0-9]+/).filter(Boolean);
@@ -25,7 +32,7 @@ function colorFromString(s?: string | null) {
   return colors[idx];
 }
 
-export function Header({ onToggleDrawer, onLogout, userEmail }: Props) {
+export function Header({ onToggleDrawer, onLogout, onMyProfile, userEmail, userName }: Props) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -38,8 +45,8 @@ export function Header({ onToggleDrawer, onLogout, userEmail }: Props) {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  const initials = computeInitials(userEmail);
-  const colorClass = colorFromString(userEmail);
+  const initials = computeInitials(userName, userEmail);
+  const colorClass = colorFromString(userEmail ?? userName);
 
   return (
     <>
@@ -68,7 +75,19 @@ export function Header({ onToggleDrawer, onLogout, userEmail }: Props) {
           </button>
 
           {open && (
-            <div className="absolute right-0 mt-2 w-40 rounded-md border border-slate-100 bg-white shadow-lg">
+            <div className="absolute right-0 mt-2 w-44 rounded-md border border-slate-100 bg-white shadow-lg">
+              {onMyProfile && (
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                  onClick={() => {
+                    setOpen(false);
+                    onMyProfile();
+                  }}
+                >
+                  <User className="h-4 w-4 text-blue-600" />
+                  My profile
+                </button>
+              )}
               <button
                 className="flex w-full items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50"
                 onClick={onLogout}

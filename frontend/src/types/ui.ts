@@ -8,8 +8,11 @@ export type SubmittedUrlItem = {
   duplicate_job_id: string | null;
   created_at_ms: number;
   scraped_at_ms?: number;
+  extraction_id?: string | null;
   extraction_status?: ExtractionStatusLabel | null;
-  extraction_error?: string | null;
+  match_overall_score?: number | null;
+  match_status?: string | null;
+  click_count?: number;
   appliedAt?: number;
   appliedBy?: string;
   table?: 'valid' | 'invalid';

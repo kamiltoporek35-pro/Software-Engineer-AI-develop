@@ -2,9 +2,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.models.database import User
 from app.services.auth_service import AuthService
+from app.utils.profile_converter import user_profile_to_openai_text
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _profile_display_name(first: str | None, middle: str | None, last: str | None) -> str:
+    parts = [p for p in (first, middle, last) if p and str(p).strip()]
+    return " ".join(parts) if parts else ""
 
 
 class UserRepository:
@@ -70,3 +76,50 @@ class UserRepository:
             logger.info("user_deactivated", user_id=user_id)
             return True
         return False
+
+    async def update_profile(self, user_id: str, data: dict) -> User | None:
+        """Update user's single profile (stored on User model)."""
+        user = await self.get_by_id(user_id)
+        if not user:
+            return None
+        name = _profile_display_name(
+            data.get("name_first"),
+            data.get("name_middle"),
+            data.get("name_last"),
+        )
+        user.name = name or user.name
+        user.name_first = data.get("name_first")
+        user.name_middle = data.get("name_middle")
+        user.name_last = data.get("name_last")
+        user.profile_title = data.get("title")
+        user.profile_email = data.get("email")
+        user.phone_country_code = data.get("phone_country_code")
+        user.phone_number = data.get("phone_number")
+        user.linkedin_url = data.get("linkedin_url")
+        user.github_url = data.get("github_url")
+        user.profile_summary = data.get("profile_summary")
+        user.technical_skills = data.get("technical_skills") or []
+        user.work_experience = data.get("work_experience") or []
+        user.education = data.get("education") or []
+        user.certificates = data.get("certificates") or []
+        user.extra = data.get("extra") or []
+        user.profile_openai_cache = user_profile_to_openai_text(user)
+        await self.session.flush()
+        logger.info("profile_updated", user_id=user_id)
+        return user
+
+    async def get_profile_openai_text(self, user_id: str) -> str:
+        """
+        Get cached OpenAI-ready profile text. Uses cache if present,
+        otherwise computes from profile and backfills cache.
+        """
+        user = await self.get_by_id(user_id)
+        if not user:
+            return ""
+        cached = getattr(user, "profile_openai_cache", None)
+        if cached and str(cached).strip():
+            return str(cached)
+        text = user_profile_to_openai_text(user)
+        user.profile_openai_cache = text
+        await self.session.flush()
+        return text

@@ -1,3 +1,17 @@
+"""
+FastAPI app. Set Windows event loop policy before any asyncio use.
+Uvicorn reload spawns a child process that imports this module; the policy
+must be set here so the child gets it (start_server.py runs only in parent).
+"""
+import asyncio
+import sys
+
+if sys.platform == "win32":
+    try:
+        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+    except Exception:
+        pass
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -39,9 +53,30 @@ async def lifespan(app: FastAPI):
     try:
         await init_browser_pool()
     except Exception as e:
-        logger.warning("browser_pool_init_failed", error=str(e))
+        err_msg = str(e) or f"{type(e).__name__}"
+        logger.warning("browser_pool_init_failed", error=err_msg)
 
-    logger.info("application_started")
+    redis_ok = False
+    try:
+        from app.tasks.worker import get_redis_pool
+        pool = await get_redis_pool()
+        await pool.ping()
+        redis_ok = True
+        await pool.close()
+    except Exception:
+        pass
+    if redis_ok:
+        logger.info(
+            "application_started",
+            redis_connected=True,
+            worker_required="Run 'python run_worker.py' in another terminal to process jobs",
+        )
+    else:
+        logger.info(
+            "application_started",
+            redis_connected=False,
+            worker_required="Jobs use in-process fallback. For async queue: start Memurai/Redis and run 'python run_worker.py'",
+        )
 
     yield
 

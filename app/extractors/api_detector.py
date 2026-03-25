@@ -5,6 +5,7 @@ from app.extractors.base import BaseExtractor, ExtractionResult
 from app.models.schemas import ExtractionMethod
 from app.services.url_manager import URLManager
 from app.core.logging import get_logger
+from app.utils.text_normalizer import TextNormalizer
 
 logger = get_logger(__name__)
 
@@ -118,9 +119,8 @@ class APIDetectorExtractor(BaseExtractor):
             return None
 
     def _clean_text(self, text: str | None) -> str:
-        if not text:
-            return ""
-        return re.sub(r"\s+", " ", str(text)).strip()
+        """Clean text using centralized normalizer."""
+        return TextNormalizer.normalize_to_single_line(text)
 
     def _clean_html(self, text: str | None) -> str:
         if not text:

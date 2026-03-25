@@ -5,6 +5,8 @@ from readability import Document
 from app.extractors.base import BaseExtractor, ExtractionResult
 from app.models.schemas import ExtractionMethod
 from app.core.logging import get_logger
+from app.utils.text_normalizer import TextNormalizer
+from app.utils.confidence_calculator import ConfidenceCalculator
 
 logger = get_logger(__name__)
 
@@ -169,22 +171,9 @@ class HTMLExtractor(BaseExtractor):
             return ""
 
     def _clean_text(self, text: str | None) -> str:
-        if not text:
-            return ""
-        text = re.sub(r"[\r\n]+", "\n", text)
-        text = re.sub(r"[ \t]+", " ", text)
-        lines = [line.strip() for line in text.split("\n")]
-        lines = [line for line in lines if line]
-        return "\n".join(lines)
+        """Clean text using centralized normalizer."""
+        return TextNormalizer.clean_whitespace(text)
 
     def _calculate_confidence(self, data: dict) -> float:
-        score = 0.0
-        if data.get("title"):
-            score += 0.3
-        if data.get("description") and len(data["description"]) > 200:
-            score += 0.4
-        if data.get("company"):
-            score += 0.15
-        if data.get("location"):
-            score += 0.15
-        return min(score, 0.85)
+        """Calculate confidence using centralized calculator."""
+        return ConfidenceCalculator.calculate_extracted_job_confidence(data)

@@ -5,6 +5,7 @@ from app.models.schemas import ExtractionMethod
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.exceptions import BrowserError
+from app.utils.browser_utils import get_random_user_agent
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 import random
@@ -116,12 +117,8 @@ class BrowserPool:
         await route.continue_()
 
     def _get_random_user_agent(self) -> str:
-        agents = [
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0",
-        ]
-        return random.choice(agents)
+        """Get a random user agent from centralized browser utilities."""
+        return get_random_user_agent()
 
     @property
     def available_slots(self) -> int:

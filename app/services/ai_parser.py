@@ -4,8 +4,10 @@ from app.core.config import get_settings
 from app.core.openai_client import get_openai_client
 from app.core.logging import get_logger
 from app.core.exceptions import AIParsingError
+from app.core.retry_config import AGGRESSIVE_RETRY
 from app.models.schemas import JobDescriptionSchema
-from tenacity import retry, stop_after_attempt, wait_exponential
+from app.utils.text_truncator import TextTruncator
+from app.utils.confidence_calculator import ConfidenceCalculator
 
 logger = get_logger(__name__)
 
@@ -35,11 +37,7 @@ class AIParser:
     def __init__(self):
         self._settings = get_settings()
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=30),
-        reraise=True,
-    )
+    @AGGRESSIVE_RETRY
     async def parse(self, content: str) -> tuple[JobDescriptionSchema, float]:
         client = get_openai_client()
         truncated_content = self._truncate_content(content)
@@ -100,35 +98,25 @@ class AIParser:
             raise AIParsingError(str(e))
 
     def _truncate_content(self, content: str) -> str:
-        content = re.sub(r"<script[^>]*>.*?</script>", "", content, flags=re.DOTALL | re.IGNORECASE)
+        """Truncate and clean content for AI parsing."""
+        # Remove scripts and styles
+        content = TextTruncator.remove_scripts(content)
         content = re.sub(r"<style[^>]*>.*?</style>", "", content, flags=re.DOTALL | re.IGNORECASE)
+        # Remove HTML tags
         content = re.sub(r"<[^>]+>", " ", content)
-        content = re.sub(r"\s+", " ", content)
-        content = content.strip()
+        # Normalize whitespace
+        content = re.sub(r"\s+", " ", content).strip()
 
+        # Truncate if needed
         if len(content) > MAX_CONTENT_LENGTH:
             logger.debug("ai_parser_content_truncated", original_length=len(content), max_length=MAX_CONTENT_LENGTH)
-            content = content[:MAX_CONTENT_LENGTH] + "..."
+            content = TextTruncator.truncate(content, MAX_CONTENT_LENGTH)
 
         return content
 
     def _calculate_confidence(self, data: dict) -> float:
-        score = 0.0
-        if data.get("title") and data["title"] != "Unknown Position":
-            score += 0.25
-        if data.get("description") and len(data["description"]) > 100:
-            score += 0.25
-        if data.get("company"):
-            score += 0.15
-        if data.get("location"):
-            score += 0.1
-        if data.get("requirements") and len(data["requirements"]) > 0:
-            score += 0.1
-        if data.get("responsibilities") and len(data["responsibilities"]) > 0:
-            score += 0.1
-        if data.get("salary_range") or data.get("employment_type"):
-            score += 0.05
-        return min(score, 1.0)
+        """Calculate confidence using centralized calculator."""
+        return ConfidenceCalculator.calculate_ai_parsed_confidence(data)
 
 
 _ai_parser: AIParser | None = None

@@ -19,6 +19,7 @@ from sqlalchemy import select, and_, or_
 from app.models.database import ValidJob, InvalidJob
 from app.services.url_manager import URLManager
 from app.core.logging import get_logger
+from app.utils.text_normalizer import TextNormalizer
 import tldextract
 
 logger = get_logger(__name__)
@@ -31,13 +32,14 @@ TITLE_NORMALIZE_PATTERN = re.compile(r"\b(sr\.?|junior|jr\.?|senior|lead|princip
 
 
 def _normalize_job_title(title: str) -> str:
-    """Strip common modifiers for better fuzzy matching."""
+    """Strip common job title modifiers for better fuzzy matching."""
     if not title:
         return ""
-    s = re.sub(r"\s+", " ", title.lower().strip())
+    # Normalize using centralized normalizer then remove job modifiers
+    s = title.lower().strip()
     s = TITLE_NORMALIZE_PATTERN.sub("", s)
-    s = re.sub(r"[^\w\s]", "", s)
-    return re.sub(r"\s+", " ", s).strip()
+    # Use TextNormalizer for final cleanup
+    return TextNormalizer.remove_extra_whitespace(s)
 
 
 def _token_set_similarity(text1: str, text2: str) -> float:
@@ -57,10 +59,11 @@ def _normalize_company(name: str) -> str:
     """Normalize company name for matching."""
     if not name:
         return ""
-    s = re.sub(r"\s+", " ", name.lower().strip())
+    s = name.lower().strip()
+    # Remove company type suffixes
     s = re.sub(r"\b(inc\.?|llc|corp\.?|ltd\.?|co\.?|corporation|limited)\b", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"[^\w\s]", "", s)
-    return re.sub(r"\s+", " ", s).strip()
+    # Use TextNormalizer for final cleanup
+    return TextNormalizer.remove_extra_whitespace(s)
 
 
 class DuplicationChecker:

@@ -10,8 +10,9 @@ from app.core.config import get_settings
 from app.core.openai_client import get_openai_client
 from app.core.logging import get_logger
 from app.core.exceptions import AIParsingError
+from app.core.retry_config import AGGRESSIVE_RETRY
 from app.prompts.job_match_prompt import JOB_MATCH_SYSTEM_PROMPT, JOB_MATCH_USER_TEMPLATE
-from tenacity import retry, stop_after_attempt, wait_exponential
+from app.utils.text_truncator import TextTruncator
 
 logger = get_logger(__name__)
 
@@ -48,18 +49,11 @@ def _build_job_text(
 
 
 def _truncate(text: str, max_len: int, suffix: str = "...") -> str:
-    """Truncate text to max length."""
-    if not text or len(text) <= max_len:
-        return text or ""
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[: max_len - len(suffix)] + suffix if len(text) > max_len else text
+    """Truncate text to max length using centralized utility."""
+    return TextTruncator.truncate_normalized(text, max_len, suffix)
 
 
-@retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=30),
-    reraise=True,
-)
+@AGGRESSIVE_RETRY
 async def analyze_job_match(
     job_text: str,
     profile_text: str,

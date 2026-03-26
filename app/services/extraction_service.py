@@ -13,6 +13,7 @@ from app.extractors.api_detector import APIDetectorExtractor
 from app.extractors.ashby_api_extractor import AshbyApiExtractor
 from app.extractors.html_extractor import HTMLExtractor
 from app.extractors.browser_extractor import BrowserExtractor
+from app.extractors.builtin_extractor import BuiltinExtractor
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -22,6 +23,7 @@ class ExtractionService:
         self.http_service = HTTPService()
         self.ashby_api_extractor = AshbyApiExtractor(self.http_service)
         self.api_extractor = APIDetectorExtractor()
+        self.builtin_extractor = BuiltinExtractor()
         self.html_extractor = HTMLExtractor()
         self.browser_extractor = BrowserExtractor()
 
@@ -81,7 +83,30 @@ class ExtractionService:
                 if result.error:
                     last_error = result.error
 
-            # 4. Try HTML Extraction (readability + lxml)
+            # 4. Try domain-specific extraction (builtin.com, etc) before generic HTML
+            if await self.builtin_extractor.can_extract(url, html_content):
+                logger.info("builtin_extractor_attempt", job_id=job_id, url=url)
+                result = await self.builtin_extractor.extract(url, html_content)
+                if result.success and result.structured_data:
+                    ai_parser = get_ai_parser()
+                    description = result.structured_data.get("description", html_content)
+                    job_data, confidence = await ai_parser.parse(description)
+                    self._merge_job_data(job_data, result.structured_data)
+                    validation = validate_job_data(job_data, confidence)
+                    if validation.is_valid:
+                        return await self._save_result(
+                            job_id,
+                            job_data,
+                            result.method,
+                            validation.adjusted_confidence
+                        )
+                    last_error = f"Builtin validation failed: {', '.join(validation.errors)}"
+                    logger.warning("builtin_validation_failed", job_id=job_id, url=url, errors=validation.errors)
+                elif result.error:
+                    last_error = result.error
+                    logger.warning("builtin_extraction_failed", job_id=job_id, url=url, error=result.error)
+
+            # 5. Try generic HTML Extraction (readability + lxml)
             result = await self.html_extractor.extract(url, html_content)
             if result.success and result.structured_data:
                 ai_parser = get_ai_parser()
@@ -94,14 +119,13 @@ class ExtractionService:
                         job_id,
                         job_data,
                         ExtractionMethod.STATIC_HTML,
-                        validation.adjusted_confidence,
-                        html_content
+                        validation.adjusted_confidence
                     )
                 last_error = f"Validation failed: {', '.join(validation.errors)}"
             elif result.error:
                 last_error = result.error
 
-            # 5. Try Browser Extraction (only if Playwright available)
+            # 6. Try Browser Extraction (only if Playwright available)
             if await self.browser_extractor.can_extract(url):
                 browser_result = await self.browser_extractor.extract(url)
                 if browser_result.success and browser_result.raw_content:
@@ -113,8 +137,7 @@ class ExtractionService:
                             job_id,
                             job_data,
                             ExtractionMethod.BROWSER_RENDER,
-                            validation.adjusted_confidence,
-                            browser_result.raw_content
+                            validation.adjusted_confidence
                         )
                     return await self._save_failed(
                         job_id,

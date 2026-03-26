@@ -999,6 +999,12 @@ async def get_valid_jobs(
             select(
                 ValidJob,
                 JobExtraction.status,
+                JobExtraction.title.label("extraction_title"),
+                JobExtraction.company.label("extraction_company"),
+                JobExtraction.location.label("extraction_location"),
+                JobExtraction.description.label("extraction_description"),
+                JobExtraction.experience_level.label("extraction_experience_level"),
+                JobExtraction.industry.label("extraction_industry"),
                 JobMatchResult.overall_score,
                 JobMatchInProgress.id.label("match_progress_id"),
             )
@@ -1025,13 +1031,13 @@ async def get_valid_jobs(
                 source_url=job.source_url,
                 normalized_url=job.normalized_url,
                 domain=job.domain,
-                title=job.title,
-                company=job.company,
-                location=job.location,
-                description=job.description,
+                title=job.title or extraction_title or "",
+                company=job.company or extraction_company,
+                location=job.location or extraction_location,
+                description=job.description or extraction_description,
                 posted_date=job.posted_date,
-                experience_level=job.experience_level,
-                industry=job.industry,
+                experience_level=job.experience_level or extraction_experience_level,
+                industry=job.industry or extraction_industry,
                 similarity_hash=job.similarity_hash,
                 scraped_at=job.scraped_at,
                 extraction_id=job.extraction_id,
@@ -1043,7 +1049,7 @@ async def get_valid_jobs(
                 created_at=job.created_at,
                 updated_at=job.updated_at,
             )
-            for job, ext_status, match_score, match_progress_id in rows
+            for job, ext_status, extraction_title, extraction_company, extraction_location, extraction_description, extraction_experience_level, extraction_industry, match_score, match_progress_id in rows
         ]
 
 

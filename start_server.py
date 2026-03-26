@@ -1,22 +1,10 @@
-#!/usr/bin/env python3
 """
-Startup script that fixes Windows Python 3.13 subprocess issue.
-
-On Windows with reload=True, uvicorn spawns a child process that does NOT run
-this script. The child creates the event loop before loading our app, so
-ProactorEventLoop is never set. Playwright then fails with NotImplementedError
-when creating subprocesses. Use reload=False on Windows to avoid this.
+Startup script for the FastAPI application.
+Handles Windows event loop configuration for Python 3.13+.
 """
 import asyncio
 import os
 import sys
-
-# Fix for Windows subprocess issue with Python 3.13
-if sys.platform == "win32":
-    try:
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
-    except Exception:
-        pass  # Fallback to default policy
 
 # Add the current directory to Python path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

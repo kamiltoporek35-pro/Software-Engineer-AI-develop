@@ -1,17 +1,6 @@
 """
-FastAPI app. Set Windows event loop policy before any asyncio use.
-Uvicorn reload spawns a child process that imports this module; the policy
-must be set here so the child gets it (start_server.py runs only in parent).
+FastAPI application entry point with async database and service initialization.
 """
-import asyncio
-import sys
-
-if sys.platform == "win32":
-    try:
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
-    except Exception:
-        pass
-
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -126,9 +115,9 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # Temporarily disable middleware to debug loading issues
-    # app.add_middleware(MetricsMiddleware)
-    # app.add_middleware(ErrorHandlerMiddleware)
+    # Add middleware for metrics and error handling
+    app.add_middleware(MetricsMiddleware)
+    app.add_middleware(ErrorHandlerMiddleware)
 
     # Add root route
     @app.get("/")

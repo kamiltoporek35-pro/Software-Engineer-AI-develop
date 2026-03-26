@@ -107,7 +107,6 @@ class HTMLExtractor(BaseExtractor):
                 "company": company,
                 "location": location,
                 "description": content,
-                "raw_html": html,
             }
 
             confidence = self._calculate_confidence(structured_data)

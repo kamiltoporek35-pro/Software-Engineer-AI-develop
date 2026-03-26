@@ -1,5 +1,10 @@
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Request, Response, status, Cookie
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Request, Response, status, Cookie, UploadFile, File
 from pydantic import BaseModel, Field
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import tempfile
+import os
+import time
 from app.services.auth_service import AuthService
 from app.models.schemas import (
     ExtractionRequest,
@@ -21,8 +26,7 @@ from app.storage.database import get_session, check_database_connection
 from app.storage.repository import JobExtractionRepository, JobMatchRepository, ValidJobRepository
 from app.storage.user_repository import UserRepository, _profile_display_name
 from app.services.url_manager import URLManager
-from app.services.deduplication import DeduplicationService
-from app.services.duplication_checker import DuplicationChecker
+from app.services.deduplication import UnifiedDeduplicationService
 from app.extractors.browser_extractor import get_browser_pool_safe
 from app.core.config import get_settings
 from app.core.logging import get_logger
@@ -137,8 +141,8 @@ async def login(request: LoginRequest, response: Response) -> AuthResponse:
             value=access_token,
             httponly=True,
             max_age=86400,  # 24 hours
-            samesite="lax",
-            secure=False  # Set to True in production with HTTPS
+            samesite="Strict",  # Stricter than "lax"
+            secure=not settings.debug  # HTTPS in production, HTTP in debug
         )
         
         logger.info("user_login_success", email=user.email, user_id=user.id)
@@ -309,6 +313,129 @@ async def get_profile_openai_text(current_user: dict = Depends(get_current_user)
         return {"profile_openai_text": text}
 
 
+class ResumeExtractionResponse(BaseModel):
+    """Resume extraction result with structured data."""
+    success: bool
+    error: str | None = None
+    data: dict | None = None
+
+
+@router.post("/profile/upload-resume", response_model=ResumeExtractionResponse)
+async def upload_resume(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+) -> ResumeExtractionResponse:
+    """
+    Upload PDF resume and extract structured profile data.
+    
+    Returns extracted data with fields:
+    - name: {first, middle, last, full}
+    - email: str
+    - phone: str
+    - location: str
+    - profile: str (PROFILE section)
+    - skills: {category: [list of skills]}
+    - experience: [{company, title, description}]
+    - education: [{degree, university, description}]
+    """
+    user_id = current_user.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+    # Validate file type: PDF or image supported
+    allowed_extensions = ('.pdf', '.png', '.jpg', '.jpeg')
+    if not file.filename.lower().endswith(allowed_extensions):
+        raise HTTPException(status_code=400, detail="Only PDF or image files (.pdf, .png, .jpg, .jpeg) are allowed")
+
+    if file.size and file.size > 15 * 1024 * 1024:  # 15 MB limit
+        raise HTTPException(status_code=400, detail="File size exceeds 15 MB limit")
+
+    try:
+        # Save file temporarily
+        with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as tmp:
+            content = await file.read()
+            tmp.write(content)
+            tmp_path = tmp.name
+
+        try:
+            # If image file was uploaded, return image as profile_image (base64)
+            if file.filename.lower().endswith(('.png', '.jpg', '.jpeg')):
+                import base64
+                encoded = base64.b64encode(content).decode('utf-8')
+                mime_type = 'image/png' if file.filename.lower().endswith('.png') else 'image/jpeg'
+                return ResumeExtractionResponse(
+                    success=True,
+                    data={
+                        'name': {'first': '', 'middle': '', 'last': '', 'full': ''},
+                        'email': '',
+                        'phone': '',
+                        'phone_country_code': '',
+                        'linkedin_url': '',
+                        'github_url': '',
+                        'location': '',
+                        'profile': '',
+                        'skills': {},
+                        'experience': [],
+                        'education': [],
+                        'profile_image': f"data:{mime_type};base64,{encoded}",
+                    }
+                )
+
+            # Parse PDF resume asynchronously to avoid blocking
+            from app.utils.resume_parser import ResumeParser
+
+            # Calculate timeout based on file size (0.5 seconds per MB, min 5 seconds, max 15 seconds)
+            # Fast parser is 3-5x faster than pdfplumber
+            file_size_mb = len(content) / (1024 * 1024)
+            timeout_seconds = min(15, max(5, file_size_mb * 0.5))
+
+            loop = asyncio.get_event_loop()
+            executor = ThreadPoolExecutor(max_workers=2)
+
+            try:
+                # Non-blocking PDF parsing with timeout
+                result = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        executor,
+                        lambda: ResumeParser.extract_from_pdf(tmp_path)
+                    ),
+                    timeout=timeout_seconds
+                )
+
+                if result.get("success"):
+                    data = result.get("data", {})
+                    return ResumeExtractionResponse(
+                        success=True,
+                        data=data
+                    )
+                else:
+                    return ResumeExtractionResponse(
+                        success=False,
+                        error=result.get("error", "Failed to extract resume data")
+                    )
+            except asyncio.TimeoutError:
+                logger.warning("resume_parsing_timeout", user_id=user_id, file_size_mb=round(file_size_mb, 2), timeout_seconds=timeout_seconds)
+                return ResumeExtractionResponse(
+                    success=False,
+                    error=f"Resume parsing timed out after {timeout_seconds} seconds. File may be too large or complex."
+                )
+            finally:
+                executor.shutdown(wait=False)
+        finally:
+            # Clean up temporary file
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
+
+    except Exception as e:
+        logger.error("resume_upload_error", error=str(e))
+        return ResumeExtractionResponse(
+            success=False,
+            error=f"Error processing resume: {str(e)}"
+        )
+
+
 async def try_get_redis_pool():
     """Get Redis/Memurai pool for job queue. Returns None on any connection failure."""
     try:
@@ -452,9 +579,9 @@ async def extract_job(
 
     async with get_session() as session:
         repository = JobExtractionRepository(session)
-        dedup_service = DeduplicationService(repository)
+        dedup_service = UnifiedDeduplicationService(session, repository)
 
-        extraction, is_duplicate = await dedup_service.check_and_create(
+        extraction, is_duplicate = await dedup_service.check_and_create_extraction(
             url,
             request.force_refresh,
         )
@@ -488,7 +615,7 @@ async def extract_batch(
 
     async with get_session() as session:
         repository = JobExtractionRepository(session)
-        dedup_service = DeduplicationService(repository)
+        dedup_service = UnifiedDeduplicationService(session, repository)
 
         for url in request.urls:
             url_str = str(url)
@@ -605,7 +732,7 @@ async def submit_job(
         )
     
     async with get_session() as session:
-        duplication_checker = DuplicationChecker(session)
+        duplication_checker = UnifiedDeduplicationService(session)
 
         normalized_url = duplication_checker.normalize_url(request.url)
 
@@ -1084,7 +1211,7 @@ async def rescrape_valid_job(
 
         extraction_id = valid_job.extraction_id
         source_url = request.url.strip()
-        duplication_checker = DuplicationChecker(session)
+        duplication_checker = UnifiedDeduplicationService(session)
         normalized_url = duplication_checker.normalize_url(source_url)
         domain = duplication_checker.extract_domain(source_url)
 
@@ -1221,7 +1348,7 @@ async def update_valid_job_url(job_id: str, request: JobUrlUpdateRequest) -> dic
             logger.warning("update_valid_job_url_not_found", job_id=job_id)
             raise HTTPException(status_code=404, detail="Valid job not found")
 
-        duplication_checker = DuplicationChecker(session)
+        duplication_checker = UnifiedDeduplicationService(session)
         job.source_url = request.url
         job.normalized_url = duplication_checker.normalize_url(request.url)
         job.domain = duplication_checker.extract_domain(request.url)
@@ -1254,7 +1381,7 @@ async def update_invalid_job_url(job_id: str, request: JobUrlUpdateRequest) -> d
             logger.warning("update_invalid_job_url_not_found", job_id=job_id)
             raise HTTPException(status_code=404, detail="Invalid job not found")
 
-        duplication_checker = DuplicationChecker(session)
+        duplication_checker = UnifiedDeduplicationService(session)
         job.source_url = request.url
         job.normalized_url = duplication_checker.normalize_url(request.url)
         job.domain = duplication_checker.extract_domain(request.url)

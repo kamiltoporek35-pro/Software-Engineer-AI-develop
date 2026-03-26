@@ -3,7 +3,7 @@ from app.models.schemas import ExtractionMethod, ExtractionStatus, JobDescriptio
 from app.utils.text_sanitizer import sanitize_for_postgres_text
 from app.storage.database import get_session
 from app.storage.repository import JobExtractionRepository, ValidJobRepository
-from app.services.duplication_checker import DuplicationChecker
+from app.services.deduplication import UnifiedDeduplicationService
 from sqlalchemy import select
 from app.models.database import ValidJob, InvalidJob
 from app.services.http_client import HTTPService
@@ -200,7 +200,7 @@ class ExtractionService:
         validation = validate_job_data(job_data, confidence)
 
         if validation.is_valid:
-            return await self._save_result(job_id, job_data, method, validation.adjusted_confidence, raw_html)
+            return await self._save_result(job_id, job_data, method, validation.adjusted_confidence)
         else:
             logger.warning(
                 "finalize_extraction_validation_failed",
@@ -216,9 +216,7 @@ class ExtractionService:
         job_data: JobDescriptionSchema,
         method: ExtractionMethod,
         confidence: float,
-        raw_html: str,
     ) -> dict:
-        raw_html = sanitize_for_postgres_text(raw_html)
         async with get_session() as session:
             repository = JobExtractionRepository(session)
             await repository.update_extraction_result(
@@ -226,7 +224,6 @@ class ExtractionService:
                 job_data,
                 method,
                 confidence,
-                raw_html,
             )
             valid_repo = ValidJobRepository(session)
             valid_job = await valid_repo.get_by_extraction_id(job_id)
@@ -234,7 +231,7 @@ class ExtractionService:
             await session.flush()
 
             if valid_job:
-                dup_checker = DuplicationChecker(session)
+                dup_checker = UnifiedDeduplicationService(session)
                 is_dup, dup_info = await dup_checker.comprehensive_duplicate_check(
                     url=valid_job.source_url,
                     title=job_data.title or "",

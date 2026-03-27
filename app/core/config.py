@@ -14,7 +14,7 @@ class Settings(BaseSettings):
 
     app_name: str = "Job Description Scraper"
     app_version: str = "1.0.0"
-    debug: bool = True
+    debug: bool = False  # Secure default for production
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     database_url: str = Field(default="")
@@ -61,8 +61,19 @@ class Settings(BaseSettings):
     proxy_enabled: bool = False
     proxy_url: str | None = None
 
-    auth_password: str = "qwe123"
-    auth_secret_key: str = "super-secret-key-change-me"
+    auth_secret_key: str = Field(
+        default="",
+        validation_alias="AUTH_SECRET_KEY"
+    )
+
+    @field_validator("auth_secret_key")
+    @classmethod
+    def _validate_auth_secret_key(cls, v: str) -> str:
+        if not v or v == "super-secret-key-change-me":
+            raise ValueError("AUTH_SECRET_KEY must be set to a secure value in environment variables")
+        if len(v) < 32:
+            raise ValueError("AUTH_SECRET_KEY must be at least 32 characters long")
+        return v
 
 
 @lru_cache

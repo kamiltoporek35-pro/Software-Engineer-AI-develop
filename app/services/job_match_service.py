@@ -60,6 +60,9 @@ async def analyze_job_match(
 ) -> dict:
     """
     Send job + profile to OpenAI and return structured match result.
+    - ANY non-empty profile is analyzed (even partial/incomplete)
+    - Only completely empty profiles return score 0
+    - OpenAI intelligently scores based on available data
     Raises AIParsingError on failure.
     """
     client: AsyncOpenAI = get_openai_client()
@@ -68,7 +71,8 @@ async def analyze_job_match(
     job_truncated = _truncate(job_text, MAX_JOB_LENGTH)
     profile_truncated = _truncate(profile_text, MAX_PROFILE_LENGTH)
 
-    if not profile_truncated.strip():
+    # ONLY reject completely empty profiles - let OpenAI analyze anything else
+    if not profile_truncated or not profile_truncated.strip():
         return {
             "overall_score": 0,
             "dimension_scores": {
@@ -78,9 +82,9 @@ async def analyze_job_match(
                 "education_certifications": 0,
                 "location_work_style": 0,
             },
-            "summary": "No candidate profile provided. Please add your profile to analyze job match.",
+            "summary": "No candidate profile provided. Please create or complete your profile to analyze job match.",
             "strengths": [],
-            "gaps": ["Missing candidate profile"],
+            "gaps": ["Missing complete candidate profile"],
             "recommendation": "poor_match",
         }
 

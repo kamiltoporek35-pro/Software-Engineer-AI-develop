@@ -32,6 +32,7 @@ export type UserProfile = {
   linkedin_url?: string | null;
   github_url?: string | null;
   profile_summary?: string | null;
+  profile_image?: string | null;
   technical_skills: TechnicalSkillBlock[] | Record<string, unknown>[];
   work_experience: WorkExperienceBlock[] | Record<string, unknown>[];
   education: EducationBlock[] | Record<string, unknown>[];
@@ -52,6 +53,7 @@ export type ProfileFormData = {
   linkedin_url: string;
   github_url: string;
   profile_summary: string;
+  profile_image: string;
   technical_skills: TechnicalSkillBlock[];
   work_experience: WorkExperienceBlock[];
   education: EducationBlock[];

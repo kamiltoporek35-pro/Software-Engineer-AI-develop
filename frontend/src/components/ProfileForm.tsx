@@ -1,4 +1,4 @@
-import { useState, FormEvent, useEffect } from 'react';
+import { useState, FormEvent, useEffect, forwardRef, useImperativeHandle } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { COUNTRY_CODES } from '../constants/countryCodes';
 import type { ProfileFormData, TechnicalSkillBlock, WorkExperienceBlock, EducationBlock, CertificateBlock } from '../types/profile';
@@ -19,7 +19,7 @@ function profileToForm(p: UserProfile | null): ProfileFormData {
     return {
       name_first: '', name_middle: '', name_last: '',
       title: '', email: '', phone_country_code: '+1', phone_number: '',
-      linkedin_url: '', github_url: '', profile_summary: '',
+      linkedin_url: '', github_url: '', profile_summary: '', profile_image: '',
       technical_skills: [emptyTechSkill()],
       work_experience: [emptyWorkExp()],
       education: [emptyEducation()],
@@ -34,8 +34,8 @@ function profileToForm(p: UserProfile | null): ProfileFormData {
   const extra = p.extra?.length ? p.extra : [''];
   return {
     name_first: p.name_first ?? '', name_middle: p.name_middle ?? '', name_last: p.name_last ?? '',
-    title: p.title ?? '', email: p.email ?? '', phone_country_code: p.phone_country_code ?? '+1', phone_number: p.phone_number ?? '',
-    linkedin_url: p.linkedin_url ?? '', github_url: p.github_url ?? '', profile_summary: p.profile_summary ?? '',
+    title: p.title ?? '', email: p.email ?? '', phone_country_code: p.phone_country_code ?? '', phone_number: p.phone_number ?? '',
+    linkedin_url: p.linkedin_url ?? '', github_url: p.github_url ?? '', profile_summary: p.profile_summary ?? '', profile_image: p.profile_image ?? '',
     technical_skills: ts.map((x) => ({ category: (x as TechnicalSkillBlock).category ?? '', skills: (x as TechnicalSkillBlock).skills ?? '' })),
     work_experience: we.map((x) => ({
       company_name: (x as WorkExperienceBlock).company_name ?? '',
@@ -81,9 +81,22 @@ type Props = {
   submitting: boolean;
 };
 
-export function ProfileForm({ profile, onSubmit, onCancel, submitting }: Props) {
+export const ProfileForm = forwardRef<
+  { getCurrentFormData: () => ProfileFormData; autoFillForm: (data: Partial<ProfileFormData>) => void },
+  Props
+>(function ProfileForm({ profile, onSubmit, onCancel, submitting }, ref) {
   const [form, setForm] = useState<ProfileFormData>(() => profileToForm(profile));
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  useImperativeHandle(ref, () => ({
+    getCurrentFormData: () => form,
+    autoFillForm: (data: Partial<ProfileFormData>) => {
+      setForm((current) => ({
+        ...current,
+        ...data,
+      }));
+    },
+  }));
 
   useEffect(() => {
     setForm(profileToForm(profile));
@@ -128,6 +141,19 @@ export function ProfileForm({ profile, onSubmit, onCancel, submitting }: Props) 
 
   return (
     <form onSubmit={handleSubmit} className="space-y-8">
+      {/* Profile Photo (optional) */}
+      <section className={sectionCls}>
+        <h3 className="mb-4 text-base font-bold text-slate-900">Profile photo</h3>
+        <div className="mb-4 flex items-center gap-4">
+          {form.profile_image ? (
+            <img src={form.profile_image} alt="Profile" className="h-24 w-24 rounded-full object-cover border" />
+          ) : (
+            <div className="h-24 w-24 rounded-full border bg-slate-100 text-center leading-[96px] text-sm text-slate-500">No image</div>
+          )}
+          <p className="text-sm text-slate-600">If your uploaded resume or image contains a photo, it will appear here.</p>
+        </div>
+      </section>
+
       {/* Name */}
       <section className={sectionCls}>
         <h3 className="mb-4 text-base font-bold text-slate-900">Name</h3>
@@ -352,4 +378,4 @@ export function ProfileForm({ profile, onSubmit, onCancel, submitting }: Props) 
       </div>
     </form>
   );
-}
+});

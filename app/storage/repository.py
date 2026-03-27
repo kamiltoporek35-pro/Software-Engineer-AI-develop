@@ -168,7 +168,6 @@ class JobExtractionRepository:
         job_data: JobDescriptionSchema,
         method: ExtractionMethod,
         confidence_score: float,
-        raw_html: str | None = None,
     ) -> None:
         limits = _JOB_EXTRACTION_LIMITS
         values = {
@@ -193,8 +192,7 @@ class JobExtractionRepository:
             "completed_at": datetime.utcnow(),
             "updated_at": datetime.utcnow(),
         }
-        if raw_html:
-            values["raw_html"] = sanitize_for_postgres_text(raw_html)
+        # Removed raw_html storage to prevent memory leaks
 
         await self._session.execute(
             update(JobExtraction).where(JobExtraction.id == job_id).values(**values)

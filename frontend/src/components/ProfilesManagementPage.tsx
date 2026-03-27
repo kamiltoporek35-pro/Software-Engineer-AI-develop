@@ -1,9 +1,10 @@
-import { useState, useEffect } from 'react';
-import { ArrowLeft } from 'lucide-react';
-import { apiClient } from '../api/client';
+import { useState, useEffect, useRef } from 'react';
+import { ArrowLeft, Upload } from 'lucide-react';
+import { apiClient, uploadResume } from '../api/client';
 import { ProfileForm } from './ProfileForm';
 import type { UserProfile } from '../types/profile';
 import type { ProfileFormData } from '../types/profile';
+import { autoFillProfileForm, mergeAutoFilledData } from '../utils/resumeAutoFill';
 
 type Props = {
   onBack: () => void;
@@ -51,6 +52,12 @@ export function ProfilesManagementPage({ onBack }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingResume, setUploadingResume] = useState(false);
+  const [resumeSuccess, setResumeSuccess] = useState('');
+  const [toastMessage, setToastMessage] = useState('');
+  const [showToast, setShowToast] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<{ getCurrentFormData: () => ProfileFormData; autoFillForm: (data: Partial<ProfileFormData>) => void } | null>(null);
 
   useEffect(() => {
     const fetchProfile = async () => {
@@ -72,12 +79,52 @@ export function ProfilesManagementPage({ onBack }: Props) {
     void fetchProfile();
   }, []);
 
+  const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      setUploadingResume(true);
+      setError('');
+      setResumeSuccess('');
+
+      const extraction = await uploadResume(file);
+
+      if (!extraction.success) {
+        setError(extraction.error || 'Failed to extract resume data');
+        return;
+      }
+
+      // Auto-fill the form
+      if (formRef.current && extraction.data) {
+        const currentData = formRef.current.getCurrentFormData();
+        const autoFilled = autoFillProfileForm(extraction as any, currentData);
+        formRef.current.autoFillForm(autoFilled);
+        setResumeSuccess('Resume parsed successfully! Form fields have been auto-filled.');
+
+        // Toast message for user instruction
+        setToastMessage('You should write work experience yourself');
+        setShowToast(true);
+        window.setTimeout(() => setShowToast(false), 5000);
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Failed to upload resume');
+    } finally {
+      setUploadingResume(false);
+      // Reset file input
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
   const handleSubmit = async (data: ProfileFormData) => {
     try {
       setSubmitting(true);
       setError('');
       const res = await apiClient.put<UserProfile>('/profile', toPayload(data));
       setProfile(res.data);
+      setResumeSuccess('Profile saved successfully!');
     } catch (err: any) {
       let msg = 'Failed to save profile';
       if (err.code === 'ERR_NETWORK' || !err.response) {
@@ -107,15 +154,43 @@ export function ProfilesManagementPage({ onBack }: Props) {
         </button>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-          <h1 className="mb-2 text-2xl font-bold text-slate-900">My profile</h1>
-          <p className="mb-8 text-sm text-slate-600">
-            Fill in your professional details. This profile will be used to analyze job match results.
-          </p>
+          <div className="mb-8 flex items-start justify-between">
+            <div>
+              <h1 className="mb-2 text-2xl font-bold text-slate-900">My profile</h1>
+              <p className="text-sm text-slate-600">
+                Fill in your professional details. This profile will be used to analyze job match results.
+              </p>
+            </div>
+            {/* Resume Upload Button (Top Right) */}
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploadingResume}
+              className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700 disabled:bg-slate-400"
+            >
+              <Upload className="h-4 w-4" />
+              {uploadingResume ? 'Parsing...' : 'Upload Resume'}
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf"
+              onChange={handleResumeUpload}
+              className="hidden"
+            />
+          </div>
+
           {error && <p className="mb-4 text-sm font-medium text-red-600">{error}</p>}
+          {resumeSuccess && <p className="mb-4 text-sm font-medium text-green-600">{resumeSuccess}</p>}
+          {showToast && (
+            <div className="fixed right-4 top-24 z-50 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 shadow-md">
+              {toastMessage}
+            </div>
+          )}
           {loading ? (
             <p className="text-slate-500">Loading profile...</p>
           ) : (
             <ProfileForm
+              ref={formRef}
               profile={profile}
               onSubmit={handleSubmit}
               onCancel={onBack}
